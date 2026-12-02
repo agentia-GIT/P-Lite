@@ -1130,9 +1130,9 @@ static MNode *mg_add(MTree *t) {
     MNode *n = &t->n[t->cnt++]; memset(n, 0, sizeof *n); return n;
 }
 /* "f" : liste plate des noeuds d'un dossier partage. Retourne 1 si la cle du dossier a bien decrypte la racine. */
-static int mgDiagTot, mgDiagK, mgDiagOk;                              /* diagnostic : noeuds recus / cles lues / noms dechiffres */
+static int mgDiagTot, mgDiagK, mgDiagOk; static char mgDiagTxt[700];                              /* diagnostic : noeuds recus / cles lues / noms dechiffres */
 static int mg_parse_f(const char *json, const BYTE *master16, MTree *t) {
-    const char *p = strstr(json, "\"f\""); mgDiagTot = mgDiagK = mgDiagOk = 0; if (!p) return 0; p = strchr(p, '['); if (!p) return 0; p++; int rootOk = 0;
+    const char *p = strstr(json, "\"f\""); mgDiagTot = mgDiagK = mgDiagOk = 0; mgDiagTxt[0] = 0; if (!p) { snprintf(mgDiagTxt, sizeof mgDiagTxt, "pas de liste f : %.120s", json); return 0; } p = strchr(p, '['); if (!p) return 0; p++; int rootOk = 0;
     while ((p = strchr(p, '{')) != NULL) {
         const char *e = strchr(p, '}'); if (!e) break;
         size_t ol = (size_t)(e - p) + 1; char *obj = (char *)malloc(ol + 1); if (!obj) break; memcpy(obj, p, ol); obj[ol] = 0; p = e + 1;
@@ -1140,6 +1140,7 @@ static int mg_parse_f(const char *json, const BYTE *master16, MTree *t) {
         mg_jget(obj, "h", h, sizeof h); mg_jget(obj, "p", par, sizeof par); mg_jget(obj, "t", ty, sizeof ty); mg_jget(obj, "a", a, sizeof a); mg_jget(obj, "k", k, sizeof k); mg_jget(obj, "s", sz, sizeof sz);
         int type = atoi(ty); free(obj);
         if (!h[0] || (type != 0 && type != 1)) continue;
+        if (mgDiagTot < 4) { size_t dl = strlen(mgDiagTxt); snprintf(mgDiagTxt + dl, sizeof mgDiagTxt - dl, "\n#%d t=%d p=%s k=%.40s a=%d", mgDiagTot, type, par[0] ? "oui" : "-", k, (int)strlen(a)); }
         mgDiagTot++;
         BYTE raw[64]; int el = 0, ok = 0, gotk = 0;
         const char *seg = k;                                             /* k peut contenir plusieurs cles : "h1:cle1/h2:cle2" */
@@ -1156,7 +1157,8 @@ static int mg_parse_f(const char *json, const BYTE *master16, MTree *t) {
         if (!gotk) continue;
         MNode *n = mg_add(t); if (!n) break;
         strncpy(n->h, h, 15); strncpy(n->p, par, 15); n->dir = type == 1; n->size = atoll(sz); memcpy(n->key, raw, (size_t)el); n->klen = el;
-        if (ok) { mg_attr_name(raw, el, a, n->name, sizeof n->name); mgDiagOk++; } else strcpy(n->name, "(nom illisible)");
+        if (ok) { mg_attr_name(raw, el, a, n->name, sizeof n->name); mgDiagOk++; }
+        if (mgDiagTot <= 4) { size_t dl = strlen(mgDiagTxt); snprintf(mgDiagTxt + dl, sizeof mgDiagTxt - dl, " -> %s(kl=%d)", ok ? "OK" : "nom illisible", el); } else strcpy(n->name, "(nom illisible)");
         if (!strcmp(h, t->root) && ok) rootOk = 1;
     }
     return rootOk || mgDiagOk > 0;
@@ -1888,6 +1890,7 @@ static void netmgr_do(int g, int k) {                                  /* k : 0 
         if (net_fetch(&nets[s], root)) {
             int nd = 0, nf = 0; for (int i = 0; i < nEnt; i++) { if (nEnts[i].dir) nd++; else if (net_is_media(nEnts[i].name, nets[s].video)) nf++; }
             wchar_t m[300]; _snwprintf(m, 299, L"Connexion réussie.\n\n%d dossier(s) et %d fichier(s) %s à la racine.", nd, nf, nets[s].video ? L"vidéo" : L"audio"); m[299] = 0;
+            if (net_kind(nets[s].url) == 3 && nd + nf == 0) { wchar_t m2[1200]; wchar_t dg[760]; MultiByteToWideChar(CP_UTF8, 0, mgDiagTxt, -1, dg, 760); _snwprintf(m2, 1199, L"%s\n\n[diag MEGA : %d éléments, %d clés, %d noms lus]%s", m, mgDiagTot, mgDiagK, mgDiagOk, dg); m2[1199] = 0; MessageBoxW(hMgr, m2, L"Réseaux", MB_ICONINFORMATION); netListed[0] = 0; netmgr_fill(g); return; }
             MessageBoxW(hMgr, m, L"Réseaux", MB_ICONINFORMATION); netListed[0] = 0; netmgr_fill(g);
         }
     }
@@ -2512,7 +2515,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.27"
+#define LAV_VERSION L"1.28"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
