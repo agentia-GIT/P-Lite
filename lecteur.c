@@ -1966,17 +1966,27 @@ static void iptv_menu(void) {
         }
     }
     if (!total && !nMus) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Aucune liste IPTV");
+    { net_load();                                                          /* sources locales / reseau : memes sections que IPTV et MUSIQUE */
+      static const wchar_t *hd[4] = { L"LOCAL AUDIO", L"LOCAL VID\u00c9O", L"R\u00c9SEAUX AUDIO", L"R\u00c9SEAUX VID\u00c9O" };
+      int shown = 0;
+      for (int sec = 0; sec < 4; sec++) {
+          int grp = sec / 2, vid = sec % 2, any = 0;
+          for (int i = 0; i < nNets; i++) if (nets[i].grp == grp && !!nets[i].video == vid) any = 1;
+          if (!any) continue;
+          AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING | MF_GRAYED, 0, hd[sec]); shown = 1;
+          for (int i = 0; i < nNets && i < 64; i++) if (nets[i].grp == grp && !!nets[i].video == vid) {
+              wchar_t e[200]; esc_amp(nets[i].name, e, 200);
+              AppendMenuW(m, MF_STRING | (NETMODE() && i == netSrc && netGrp == grp ? MF_CHECKED : 0), 12000 + i, e); }
+      }
+      if (!shown) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Aucun dossier ni r\u00e9seau d\u00e9fini"); } }
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    { net_load(); int cg[2] = { 0, 0 }; for (int i = 0; i < nNets; i++) if (nets[i].grp == 0 || nets[i].grp == 1) cg[nets[i].grp]++;
-      wchar_t t[80]; _snwprintf(t, 79, L"Dossiers  (%d)", cg[0]); t[79] = 0; AppendMenuW(m, MF_STRING | (!wcscmp(selList, L"@DOSSIERS") ? MF_CHECKED : 0), 8501, t);
-      _snwprintf(t, 79, L"R\u00e9seaux  (%d)", cg[1]); t[79] = 0; AppendMenuW(m, MF_STRING | (!wcscmp(selList, L"@RESEAUX") ? MF_CHECKED : 0), 8500, t); }
     AppendMenuW(m, MF_STRING, 8999, L"Gérer les listes…");
     int c = run_menu(m, rIptv);
     if (c == 8999) { manage_window(); return; }
-    if (c == 8500 || c == 8501) {
-        netGrp = c == 8501 ? 0 : 1; wcscpy(selList, netGrp ? L"@RESEAUX" : L"@DOSSIERS"); selLang[0] = 0; selCat[0] = 0; netSrc = -1; netSrcName[0] = 0; netFolderName[0] = 0; chanTitle[0] = 0; save_sel(); inval();
-        int any = 0; for (int i = 0; i < nNets; i++) if (nets[i].grp == netGrp) any = 1;
-        if (any) net_src_menu(); else if (MessageBoxW(hMain, netGrp ? L"Aucune source r\u00e9seau n'est d\u00e9finie.\n\nOuvrir la gestion des listes (onglet R\u00e9seaux) ?" : L"Aucun dossier n'est d\u00e9fini.\n\nOuvrir la gestion des listes (onglet Dossiers) ?", L"Iptv/NetWork", MB_YESNO | MB_ICONQUESTION) == IDYES) manage_window();
+    if (c >= 12000 && c < 12064 && c - 12000 < nNets) {                      /* source choisie directement dans le menu */
+        int i = c - 12000; netGrp = nets[i].grp == 0 ? 0 : 1; wcscpy(selList, netGrp ? L"@RESEAUX" : L"@DOSSIERS"); selLang[0] = 0; selCat[0] = 0; save_sel();
+        netSrc = i; if (net_kind(nets[i].url) == 3) wcscpy(netRoot, L"mega:@"); else wcscpy(netRoot, nets[i].url); wcscpy(netLoc, netRoot); netListed[0] = 0;
+        wcscpy(netSrcName, nets[i].name); netFolderName[0] = 0; chanTitle[0] = 0; inval(); net_browse();
         return;
     }
     if (c >= 10000 && c < 11000) { int i = musIdx[c - 10000]; if (i >= 0 && i < nChans) { play_channel(i); inval(); } return; }
@@ -2540,7 +2550,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.33"
+#define LAV_VERSION L"1.34"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
