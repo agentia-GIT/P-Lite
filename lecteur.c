@@ -1017,7 +1017,7 @@ static NEnt *nEnts; static int nEnt, capEnt;
 static int netGrp = 1;                                                 /* groupe affiche par le bouton IPTV : 0 Dossiers, 1 Reseaux */
 /* ================= MEGA : coeur portable (liens publics dossier / fichier, avec ou sans mot de passe) ================= */
 typedef struct { char h[16], p[16]; int dir; char name[300]; long long size; BYTE key[32]; int klen; } MNode;
-typedef struct { char root[16]; int isFile; int ok; MNode *n; int cnt, cap; } MTree;
+typedef struct { char root[16]; char top[16]; int isFile; int ok; MNode *n; int cnt, cap; } MTree;
 typedef struct { int type; char handle[16]; BYTE key[32]; int klen; int needPass; BYTE pdata[128]; int pdlen; } MLink;
 /* primitives fournies par le systeme (bcrypt sous Windows, OpenSSL pour les tests) */
 static int mg_aes_ecb(const BYTE *key16, const BYTE *in, BYTE *out, int len, int enc);
@@ -1152,7 +1152,7 @@ static int mg_parse_f(const char *json, const BYTE *master16, MTree *t) {
             }
             seg = nx ? nx + 1 : NULL;
         }
-        if (!ok && !strcmp(h, t->root) && type == 1) { memcpy(raw, master16, 16); el = 16; gotk = 1; ok = mg_attr_name(raw, el, a, (char[300]){0}, 300); }   /* la racine : la cle du lien EST la cle du dossier */
+        if (!ok && type == 1) { memcpy(raw, master16, 16); el = 16; gotk = 1; ok = mg_attr_name(raw, el, a, (char[300]){0}, 300); }   /* la racine : la cle du lien EST la cle du dossier */
         if (gotk) mgDiagK++;
         if (!gotk) continue;
         MNode *n = mg_add(t); if (!n) break;
@@ -1161,6 +1161,9 @@ static int mg_parse_f(const char *json, const BYTE *master16, MTree *t) {
         if (mgDiagTot <= 4) { size_t dl = strlen(mgDiagTxt); snprintf(mgDiagTxt + dl, sizeof mgDiagTxt - dl, " -> %s(kl=%d)", ok ? "OK" : "nom illisible", el); } else strcpy(n->name, "(nom illisible)");
         if (!strcmp(h, t->root) && ok) rootOk = 1;
     }
+    t->top[0] = 0;                                                       /* noeud de tete : le seul dont le parent n'est pas dans la liste (son h differe du handle du lien) */
+    for (int i = 0; i < t->cnt && !t->top[0]; i++) { int found = 0; for (int j = 0; j < t->cnt; j++) if (j != i && !strcmp(t->n[j].h, t->n[i].p)) { found = 1; break; } if (!found && t->n[i].dir) strncpy(t->top, t->n[i].h, 15); }
+    if (!t->top[0]) strncpy(t->top, t->root, 15);
     return rootOk || mgDiagOk > 0;
 }
 static MNode *mg_find(MTree *t, const char *h) { for (int i = 0; i < t->cnt; i++) if (!strcmp(t->n[i].h, h)) return &t->n[i]; return NULL; }
@@ -1290,7 +1293,7 @@ static MTree megaT;
 static void net_parent(wchar_t *loc) {
     if (!_wcsnicmp(loc, L"mega:", 5)) {
         char h[32]; w8(loc + 5, h, sizeof h); MNode *nd = megaT.ok ? mg_find(&megaT, h) : NULL;
-        if (!nd || !nd->p[0] || !strcmp(nd->p, megaT.root)) wcscpy(loc, netRoot); else { wchar_t w[24]; u8w(nd->p, w, 24); _snwprintf(loc, 1099, L"mega:%s", w); }
+        if (!nd || !nd->p[0] || !strcmp(nd->p, megaT.top) || !strcmp(nd->p, megaT.root)) wcscpy(loc, netRoot); else { wchar_t w[24]; u8w(nd->p, w, 24); _snwprintf(loc, 1099, L"mega:%s", w); }
         return;
     }
     size_t l = wcslen(loc); if (l && (loc[l - 1] == L'\\' || loc[l - 1] == L'/')) loc[--l] = 0;
@@ -1528,7 +1531,7 @@ static int net_list_mega(NetSrc *s, const wchar_t *loc) {
     DWORD err = 0; int r = mega_tree_load(s->url, s->pass, &err);
     if (r == 2) { net_lasterr = 0; return NL_AUTH; }
     if (r == 0) { net_lasterr = err; return NL_FAIL; }
-    char h[32]; if (!wcscmp(loc, L"mega:@")) strcpy(h, megaT.root); else w8(loc + 5, h, sizeof h);
+    char h[32]; if (!wcscmp(loc, L"mega:@")) strcpy(h, megaT.top[0] ? megaT.top : megaT.root); else w8(loc + 5, h, sizeof h);
     if (megaT.isFile) { for (int i = 0; i < megaT.cnt; i++) { wchar_t w[300]; u8w(megaT.n[i].name, w, 300); ents_add_h(w, 0, megaT.n[i].h); } return NL_OK; }
     for (int i = 0; i < megaT.cnt; i++) if (!strcmp(megaT.n[i].p, h)) { wchar_t w[300]; u8w(megaT.n[i].name, w, 300); ents_add_h(w, megaT.n[i].dir, megaT.n[i].h); }
     return NL_OK;
@@ -2515,7 +2518,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.28"
+#define LAV_VERSION L"1.29"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
