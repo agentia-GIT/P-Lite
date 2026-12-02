@@ -1157,8 +1157,8 @@ static int mg_parse_f(const char *json, const BYTE *master16, MTree *t) {
         if (!gotk) continue;
         MNode *n = mg_add(t); if (!n) break;
         strncpy(n->h, h, 15); strncpy(n->p, par, 15); n->dir = type == 1; n->size = atoll(sz); memcpy(n->key, raw, (size_t)el); n->klen = el;
-        if (ok) { mg_attr_name(raw, el, a, n->name, sizeof n->name); mgDiagOk++; }
-        if (mgDiagTot <= 4) { size_t dl = strlen(mgDiagTxt); snprintf(mgDiagTxt + dl, sizeof mgDiagTxt - dl, " -> %s(kl=%d)", ok ? "OK" : "nom illisible", el); } else strcpy(n->name, "(nom illisible)");
+        if (ok) { mg_attr_name(raw, el, a, n->name, sizeof n->name); mgDiagOk++; } else strcpy(n->name, "(nom illisible)");
+        if (mgDiagTot <= 4) { size_t dl = strlen(mgDiagTxt); snprintf(mgDiagTxt + dl, sizeof mgDiagTxt - dl, " -> %s(kl=%d)", ok ? "OK" : "nom illisible", el); }
         if (!strcmp(h, t->root) && ok) rootOk = 1;
     }
     t->top[0] = 0;                                                       /* noeud de tete : le seul dont le parent n'est pas dans la liste (son h differe du handle du lien) */
@@ -2526,7 +2526,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.30"
+#define LAV_VERSION L"1.31"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
