@@ -789,7 +789,7 @@ static HWND hDlg, hEdName, hEdUrl;
 static int dlgState;
 static wchar_t dlgName[256], dlgUrl[1100];
 static int dlgMusic, dlgShowMusic;
-static int dlgCreds, dlgEyeOn; static wchar_t dlgUser[128], dlgPass[128], dlgPreUser[128], dlgPrePass[128]; static const wchar_t *dlgPassLbl;
+static int dlgCreds, dlgEyeOn; static wchar_t dlgUser[128], dlgPass[128], dlgPreUser[128], dlgPrePass[128]; static const wchar_t *dlgPassLbl, *dlgUserLbl;
 static HWND hEdUser, hEdPass, hEdEye, hEdPwTarget;
 static HBRUSH brDlg, brEdit;
 
@@ -871,7 +871,7 @@ static int ask_entry(const wchar_t *ttl, const wchar_t *l1, const wchar_t *l2, c
     if (dlgCreds) {                                                   /* identifiants dans la meme fenetre : utilisateur + mot de passe + oeil */
         int y0 = S(158); int pwx = dlgCreds == 2 ? S(16) : S(258), pww = dlgCreds == 2 ? S(452) : S(212);
         if (dlgCreds == 1) {
-            c = CreateWindowExW(0, L"STATIC", L"Utilisateur  (facultatif)", WS_CHILD | WS_VISIBLE, S(16), y0, S(236), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
+            c = CreateWindowExW(0, L"STATIC", dlgUserLbl ? dlgUserLbl : L"Utilisateur  (facultatif)", WS_CHILD | WS_VISIBLE, S(16), y0, S(236), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
             hEdUser = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, S(16), y0 + S(22), S(230), S(26), hDlg, NULL, hInst, NULL); SendMessage(hEdUser, WM_SETFONT, (WPARAM)fUI, 1);
         }
         c = CreateWindowExW(0, L"STATIC", dlgPassLbl ? dlgPassLbl : L"Mot de passe  (facultatif)", WS_CHILD | WS_VISIBLE, pwx, y0, S(250), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
@@ -901,7 +901,7 @@ static int ask_entry(const wchar_t *ttl, const wchar_t *l1, const wchar_t *l2, c
     }
     EnableWindow(oh_, TRUE); DestroyWindow(hDlg); hDlg = NULL; menuOpen = prevMenu;
     SetForegroundWindow(oh_);
-    SecureZeroMemory(dlgPrePass, sizeof dlgPrePass); dlgPreName[0] = dlgPreUrl[0] = dlgPreUser[0] = 0; dlgNameRO = 0; dlgShowMusic = 0; dlgPwd = 0; dlgChkLbl = NULL; dlgCreds = 0; dlgPassLbl = NULL; hEdUser = hEdPass = hEdPwTarget = NULL;
+    SecureZeroMemory(dlgPrePass, sizeof dlgPrePass); dlgPreName[0] = dlgPreUrl[0] = dlgPreUser[0] = 0; dlgNameRO = 0; dlgShowMusic = 0; dlgPwd = 0; dlgChkLbl = NULL; dlgCreds = 0; dlgPassLbl = dlgUserLbl = NULL; hEdUser = hEdPass = hEdPwTarget = NULL;
     return dlgState == 1;
 }
 
@@ -1828,10 +1828,11 @@ static int netmgr_sel(int g) {
 static int net_edit(NetSrc *n, const wchar_t *startUrl, int isNew, int mega) {   /* nom + adresse + audio/video + identifiants (avec oeil) dans la meme fenetre */
     NetSrc t = *n;
     dlgOwner = hMgr; dlgShowMusic = 1; dlgMusic = !t.video; dlgChkLbl = L"Contenu audio (musique)  \u2014  d\u00e9coch\u00e9 : vid\u00e9o";
-    dlgCreds = mega ? 2 : 1; wcscpy(dlgPreUser, t.user); wcscpy(dlgPrePass, t.pass); if (mega) dlgPassLbl = L"Mot de passe du lien  (seulement si le lien est prot\u00e9g\u00e9 : #P!\u2026)";
+    dlgCreds = 1; wcscpy(dlgPreUser, mega ? L"" : t.user); wcscpy(dlgPrePass, t.pass);
+    if (mega) { dlgUserLbl = L"Cl\u00e9 de chiffrement (si absente du lien)"; dlgPassLbl = L"Mot de passe (lien #P! prot\u00e9g\u00e9)"; }
     wcscpy(dlgPreName, t.name); wcsncpy(dlgPreUrl, startUrl ? startUrl : t.url, 1099);
     int ok = ask_entry(isNew ? (mega ? L"Ajouter un lien MEGA" : L"Ajouter une source") : L"Modifier la source", L"Nom de la source",
-                       mega ? L"Lien MEGA :  https://mega.nz/folder/\u2026#cl\u00e9   (ou /file/\u2026, ou #P!\u2026)" : L"Adresse :  dossier, \\\\serveur\\partage, ftp://h\u00f4te/dossier, https://h\u00f4te/webdav/", L"", L"Enregistrer");
+                       mega ? L"Lien MEGA :  direct (\u2026#cl\u00e9)  \u2022  prot\u00e9g\u00e9 (#P!\u2026)  \u2022  sans cl\u00e9 (cl\u00e9 ci-dessous)" : L"Adresse :  dossier, \\\\serveur\\partage, ftp://h\u00f4te/dossier, https://h\u00f4te/webdav/", L"", L"Enregistrer");
     dlgOwner = NULL; if (!ok) { SecureZeroMemory(dlgPass, sizeof dlgPass); return 0; }
     wcsncpy(t.name, dlgName, 95); t.name[95] = 0; wcsncpy(t.url, dlgUrl, 1099); t.url[1099] = 0; t.video = !dlgMusic;
     wcsncpy(t.user, trim(dlgUser), 127); t.user[127] = 0; wcsncpy(t.pass, dlgPass, 127); t.pass[127] = 0; SecureZeroMemory(dlgPass, sizeof dlgPass);
@@ -1839,8 +1840,14 @@ static int net_edit(NetSrc *n, const wchar_t *startUrl, int isNew, int mega) {  
     { wchar_t eu[128], ep[128]; wcscpy(eu, t.user); wcscpy(ep, t.pass); net_norm(&t); if (t.user[0] == 0 && eu[0]) wcscpy(t.user, eu); if (t.pass[0] == 0 && ep[0]) wcscpy(t.pass, ep); }   /* net_norm peut extraire user:pass de l'URL ; sinon on garde les champs saisis */
     if (!t.name[0] || !t.url[0]) { MessageBoxW(hMgr, L"Le nom et l'adresse sont obligatoires.", L"R\u00e9seaux", MB_ICONINFORMATION); return 0; }
     if (net_kind(t.url) == 3) {
-        t.user[0] = 0; char u8[1200]; MLink L; w8(t.url, u8, sizeof u8);
-        if (!mg_parse_link(u8, &L)) { MessageBoxW(hMgr, L"Lien MEGA invalide ou incomplet : il doit contenir la cl\u00e9 de d\u00e9chiffrement (apr\u00e8s le #).", L"MEGA", MB_ICONINFORMATION); return 0; }
+        wchar_t mk[128]; wcscpy(mk, dlgUser); { wchar_t *q = trim(mk); wchar_t *c = q; while (*c == L'#' || *c == L'!' || *c == L' ') c++; memmove(mk, c, (wcslen(c) + 1) * sizeof(wchar_t)); }
+        t.user[0] = 0; char u8[1300]; MLink L; w8(t.url, u8, sizeof u8);
+        if (!mg_parse_link(u8, &L) && mk[0]) {                        /* lien sans cle : on y ajoute la cle de chiffrement saisie a part */
+            char k8[200], v[1500]; w8(mk, k8, sizeof k8); int okv = 0;
+            const char *sep[2] = { "#", "!" };
+            for (int i = 0; i < 2 && !okv; i++) { _snprintf(v, sizeof v - 1, "%s%s%s", u8, sep[i], k8); v[sizeof v - 1] = 0; if (mg_parse_link(v, &L)) okv = 1; if (okv) { wchar_t w[1300]; MultiByteToWideChar(CP_UTF8, 0, v, -1, w, 1300); wcsncpy(t.url, w, 1099); t.url[1099] = 0; } }
+            if (!okv) { MessageBoxW(hMgr, L"La cl\u00e9 de chiffrement ne correspond pas \u00e0 ce lien (cl\u00e9 de dossier : 22 caract\u00e8res, de fichier : 43).", L"MEGA", MB_ICONINFORMATION); return 0; }
+        } else if (!mg_parse_link(u8, &L)) { MessageBoxW(hMgr, L"Lien MEGA invalide ou incomplet : il doit contenir la cl\u00e9 de d\u00e9chiffrement (apr\u00e8s le #).", L"MEGA", MB_ICONINFORMATION); return 0; }
         if (!L.needPass) t.pass[0] = 0; else if (!t.pass[0]) mega_ask_pass(&t);
     } else if (!(net_kind(t.url) || net_is_unc(t.url))) { t.user[0] = 0; t.pass[0] = 0; }
     *n = t; return 1;
@@ -2494,7 +2501,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.25"
+#define LAV_VERSION L"1.26"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
