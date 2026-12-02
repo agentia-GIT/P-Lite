@@ -1392,6 +1392,7 @@ static char *mg_api(const char *root, const char *json) {                  /* re
     InternetCloseHandle(hi); return res;
 }
 static int mg_errcode(const char *r) { while (*r == ' ' || *r == '[') r++; return (*r == '-' && isdigit((unsigned char)r[1])) ? atoi(r) : 0; }
+static int mgHttpSt, mgStreamErr;                                         /* derniere erreur de lecture MEGA (diagnostic) */
 static const wchar_t *mg_errmsg(int c) {
     switch (c) {
     case -9: return L"Lien MEGA introuvable (supprimé ou expiré).";
@@ -1402,6 +1403,8 @@ static const wchar_t *mg_errmsg(int c) {
     case -11: case -15: return L"Accès refusé par MEGA (clé de lien invalide ?).";
     case 29001: return L"Lien MEGA invalide ou incomplet (clé de déchiffrement manquante ?).";
     case 29002: return L"Impossible de joindre MEGA (réseau, proxy ou pare-feu).";
+    case 29004: { static wchar_t m4[200]; _snwprintf(m4, 199, L"MEGA n'a pas fourni d'adresse de téléchargement%s.", mgHttpSt ? L" (réponse inattendue)" : L""); m4[199] = 0; return m4; }
+    case 29005: { static wchar_t m5[260]; _snwprintf(m5, 259, L"Le serveur de téléchargement MEGA a refusé la lecture (code HTTP %d).%s", mgHttpSt, mgHttpSt == 509 ? L"\nQuota de transfert gratuit atteint : réessayez plus tard." : L""); m5[259] = 0; return m5; }
     case 29003: { static wchar_t m29[300]; _snwprintf(m29, 299, L"Le contenu MEGA n'a pas pu être déchiffré (clé de lien incorrecte ?).\n[diag : %d éléments reçus, %d clés lues, %d noms lus]", mgDiagTot, mgDiagK, mgDiagOk); m29[299] = 0; return m29; }
     }
     return L"Erreur MEGA.";
@@ -1445,8 +1448,8 @@ static MStream mstr[8]; static int mstrNext; static SOCKET mgSock = INVALID_SOCK
 static int mg_stream_url(int idx) {                                         /* (re)demande l'adresse de telechargement ; 1 si ok */
     MStream *s = &mstr[idx]; if (s->url[0] && GetTickCount() - s->urlTick < 3000000) return 1;
     char json[200]; if (s->isFile) snprintf(json, sizeof json, "[{\"a\":\"g\",\"g\":1,\"p\":\"%s\",\"ssl\":1}]", s->h); else snprintf(json, sizeof json, "[{\"a\":\"g\",\"g\":1,\"n\":\"%s\",\"ssl\":1}]", s->h);
-    char *r = mg_api_retry(s->isFile ? NULL : s->root, json); if (!r) return 0;
-    char u[900]; int ok = mg_jget(r, "g", u, sizeof u) && !strncmp(u, "http", 4); free(r); if (!ok) return 0;
+    char *r = mg_api_retry(s->isFile ? NULL : s->root, json); if (!r) { mgStreamErr = 29002; return 0; }
+    char u[900]; int ec = mg_errcode(r); int ok = !ec && mg_jget(r, "g", u, sizeof u) && !strncmp(u, "http", 4); free(r); if (!ok) { mgStreamErr = ec ? ec : 29004; return 0; }
     strcpy(s->url, u); s->urlTick = GetTickCount(); return 1;
 }
 static int sock_send_ok(SOCKET c, const char *b, int n) { while (n > 0) { int r = send(c, b, n, 0); if (r <= 0) return 0; b += r; n -= r; } return 1; }
@@ -1523,6 +1526,16 @@ static int mg_register(const MNode *n, wchar_t *outUrl, int cap) {
     s->used = 1; s->token = (GetTickCount() * 2654435761u) ^ (DWORD)GetCurrentThreadId() ^ (DWORD)(UINT_PTR)n; if (!s->token) s->token = 1;
     strncpy(s->root, megaT.root, 15); s->isFile = megaT.isFile; strncpy(s->h, n->h, 15); memcpy(s->key, k16, 16); memcpy(s->nonce, nonce, 8); s->size = n->size;
     DWORD tk = s->token; LeaveCriticalSection(&mgCs);
+    mgStreamErr = 0; mgHttpSt = 0;                                           /* pre-verification : adresse de telechargement + reponse du serveur MEGA */
+    EnterCriticalSection(&mgCs); int pre = mg_stream_url(i); char purl[1100]; snprintf(purl, sizeof purl, "%s/0-15", s->url); LeaveCriticalSection(&mgCs);
+    if (!pre) { mstr[i].used = 0; return 0; }
+    { HINTERNET hi = InternetOpenA("Mozilla/5.0 LecteurAV", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+      if (hi) { DWORD to = 15000; InternetSetOptionA(hi, INTERNET_OPTION_CONNECT_TIMEOUT, &to, sizeof to); InternetSetOptionA(hi, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof to);
+        HINTERNET hu = InternetOpenUrlA(hi, purl, NULL, 0, INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI, 0);
+        if (!hu) { mgStreamErr = 29002; InternetCloseHandle(hi); mstr[i].used = 0; return 0; }
+        DWORD st = 0, sl = sizeof st; HttpQueryInfoA(hu, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &st, &sl, NULL);
+        InternetCloseHandle(hu); InternetCloseHandle(hi);
+        if (st != 200 && st != 206) { mgHttpSt = (int)st; mgStreamErr = 29005; mstr[i].used = 0; return 0; } } }
     wchar_t w[400], e[800]; u8w(n->name, w, 400); pct_enc(w, e, 800);
     _snwprintf(outUrl, cap - 1, L"http://127.0.0.1:%d/%d-%lx/%s", mgPort, i, (unsigned long)tk, e); outUrl[cap - 1] = 0; return 1;
 }
@@ -1746,7 +1759,7 @@ static int net_play_entry(NetSrc *s, const wchar_t *loc, const NEnt *e) {
     wchar_t tgt[2600], nm[300];
     if (net_kind(loc) == 3) {
         MNode *mn = megaT.ok ? mg_find(&megaT, e->h) : NULL;
-        if (!mn || !mg_register(mn, tgt, 2600)) { MessageBoxW(net_owner(), L"Impossible de pr\u00e9parer la lecture MEGA.", L"MEGA", MB_ICONERROR); return 0; }
+        if (!mn || !mg_register(mn, tgt, 2600)) { wchar_t em[400]; _snwprintf(em, 399, L"Impossible de pr\u00e9parer la lecture MEGA.\n\n%s", mgStreamErr ? mg_errmsg(mgStreamErr) : L""); em[399] = 0; MessageBoxW(net_owner(), em, L"MEGA", MB_ICONERROR); return 0; }
     } else if (net_kind(loc) == 0) _snwprintf(tgt, 2599, L"%s%s", loc, e->name);
     else {
         wchar_t host[260], path[1110], eu[400] = L"", ep[400] = L"", cred[820] = L"", fn[800]; int sc, port; if (!net_crack(loc, host, path, &sc, &port)) return 0;
@@ -2526,7 +2539,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.31"
+#define LAV_VERSION L"1.32"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
