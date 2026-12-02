@@ -1893,7 +1893,15 @@ static void netmgr_do(int g, int k) {                                  /* k : 0 
         if (net_fetch(&nets[s], root)) {
             int nd = 0, nf = 0; for (int i = 0; i < nEnt; i++) { if (nEnts[i].dir) nd++; else if (net_is_media(nEnts[i].name, nets[s].video)) nf++; }
             wchar_t m[300]; _snwprintf(m, 299, L"Connexion réussie.\n\n%d dossier(s) et %d fichier(s) %s à la racine.", nd, nf, nets[s].video ? L"vidéo" : L"audio"); m[299] = 0;
-            if (net_kind(nets[s].url) == 3 && nd + nf == 0) { wchar_t m2[1200]; wchar_t dg[760]; MultiByteToWideChar(CP_UTF8, 0, mgDiagTxt, -1, dg, 760); _snwprintf(m2, 1199, L"%s\n\n[diag MEGA : %d éléments, %d clés, %d noms lus]%s", m, mgDiagTot, mgDiagK, mgDiagOk, dg); m2[1199] = 0; MessageBoxW(hMgr, m2, L"Réseaux", MB_ICONINFORMATION); netListed[0] = 0; netmgr_fill(g); return; }
+            if (net_kind(nets[s].url) == 3) {                                   /* diagnostic MEGA : structure reelle de l'arbre */
+                char d8[1400]; int o = 0, nde = 0, nfi = 0, nmed = 0; char pk[6][20]; int pc[6] = {0}, np = 0;
+                for (int i = 0; i < megaT.cnt; i++) { MNode *x = &megaT.n[i]; if (x->dir) nde++; else { nfi++; wchar_t w[300]; u8w(x->name, w, 300); if (net_is_media(w, nets[s].video)) nmed++; }
+                    int j = 0; for (; j < np; j++) if (!strcmp(pk[j], x->p)) { pc[j]++; break; } if (j == np && np < 6) { strncpy(pk[np], x->p, 19); pk[np][19] = 0; pc[np++] = 1; } }
+                o += snprintf(d8 + o, sizeof d8 - o, "[MEGA] noeuds=%d dossiers=%d fichiers=%d audio/video=%d  tete=%s lien=%s\nparents :", megaT.cnt, nde, nfi, nmed, megaT.top, megaT.root);
+                for (int j = 0; j < np; j++) o += snprintf(d8 + o, sizeof d8 - o, " %s(x%d)", pk[j][0] ? pk[j] : "-", pc[j]);
+                o += snprintf(d8 + o, sizeof d8 - o, "\nnon reconnus :"); int shown = 0;
+                for (int i = 0; i < megaT.cnt && shown < 5; i++) if (!megaT.n[i].dir) { wchar_t w[300]; u8w(megaT.n[i].name, w, 300); if (!net_is_media(w, nets[s].video)) { o += snprintf(d8 + o, sizeof d8 - o, " [%.40s]", megaT.n[i].name); shown++; } }
+                wchar_t dw[1500], m2[1900]; MultiByteToWideChar(CP_UTF8, 0, d8, -1, dw, 1500); _snwprintf(m2, 1899, L"%s\n\n%s", m, dw); m2[1899] = 0; MessageBoxW(hMgr, m2, L"Réseaux", MB_ICONINFORMATION); netListed[0] = 0; netmgr_fill(g); return; }
             MessageBoxW(hMgr, m, L"Réseaux", MB_ICONINFORMATION); netListed[0] = 0; netmgr_fill(g);
         }
     }
@@ -2518,7 +2526,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.29"
+#define LAV_VERSION L"1.30"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
