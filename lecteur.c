@@ -26,6 +26,9 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <shlobj.h>
+#include <shlwapi.h>
+#include <wincrypt.h>
+#include <winnetwk.h>
 
 #define MYFILE L"mes_chaines.m3u"
 
@@ -70,6 +73,8 @@ static HWND hMain, hVideo, hPanel, hPanelFs, hMgr, dlgOwner;
 static HWND owner_w(void) { return hMgr ? hMgr : hMain; }
 static wchar_t dlgPreName[256], dlgPreUrl[1100]; static int dlgNameRO;
 static wchar_t chanTitle[256], selCat[96], selLang[48], selList[MAX_PATH];
+static wchar_t netSrcName[96], netFolderName[260]; static int dlgPwd; static const wchar_t *dlgChkLbl;
+#define NETMODE() (!wcscmp(selList, L"@RESEAUX"))
 static mpv_handle *mpv;
 static HANDLE hThread;
 static int dpi = 96;
@@ -95,6 +100,7 @@ enum { H_NONE, H_SEEK, H_VOL, H_OPEN, H_PLAY, H_STOP, H_FS, H_TOG, H_AUD, H_SUB,
 
 static void inval(void);
 static void iptv_menu(void), iptv_cfg_menu(void), lang_menu(void), cat_menu(void), chan_menu(void), manage_window(void), settings_window(void);
+static void net_src_menu(void), net_browse(void), net_media_menu(void), net_manager(void), net_load(void);
 static HWND cur_panel(void);
 static void capture_open(void), cap_shutdown(void);
 static int S(int x) { return MulDiv(x, dpi, 96); }
@@ -365,14 +371,20 @@ static void paint_panel(HDC dc, int w, int h) {
     /* IPTV : bouton (chaines enregistrees) + fleche (configuration) + categorie + chaine */
     hoverbg(dc, &rIptv, H_IPTV);
     { wchar_t lb[MAX_PATH]; const wchar_t *t = L"IPTV";
-      if (selList[0]) { if (!_wcsicmp(selList, MYFILE)) wcscpy(lb, L"Mes cha\u00eenes"); else { wcscpy(lb, selList); wchar_t *d = wcsrchr(lb, L'.'); if (d) *d = 0; } t = lb; }
+      if (selList[0]) { if (NETMODE()) wcscpy(lb, L"R\u00e9seaux"); else if (!_wcsicmp(selList, MYFILE)) wcscpy(lb, L"Mes cha\u00eenes"); else { wcscpy(lb, selList); wchar_t *d = wcsrchr(lb, L'.'); if (d) *d = 0; } t = lb; }
       RECT tr = rIptv; tr.left += S(4); tr.right -= S(4); text(dc, t, &tr, selList[0] ? C_ACC : C_FG, fUI, DT_CENTER | DT_END_ELLIPSIS); }
     hoverbg(dc, &rIptvCfg, H_IPTVCFG);
     { int tx = (rIptvCfg.left + rIptvCfg.right) / 2, ty = (rIptvCfg.top + rIptvCfg.bottom) / 2;
       POINT tp[3] = { { tx - S(4), ty - S(2) }, { tx + S(4), ty - S(2) }, { tx, ty + S(3) } }; poly(dc, tp, 3, C_ACC); }
+    if (NETMODE()) {
+        chip2(dc, &rLang, netSrcName[0] ? netSrcName : L"Source", !netSrcName[0], H_LANG);
+        chip2(dc, &rCat, netFolderName[0] ? netFolderName : L"Dossier", !netFolderName[0], H_CAT);
+        chip2(dc, &rChan, chanTitle[0] ? chanTitle : L"M\u00e9dia", !chanTitle[0], H_CHAN);
+    } else {
     chip2(dc, &rLang, selLang[0] ? selLang : L"Langue", !selLang[0], H_LANG);
     chip2(dc, &rCat, selCat[0] ? selCat : L"Cat\u00e9gorie", !selCat[0], H_CAT);
     chip2(dc, &rChan, chanTitle[0] ? chanTitle : L"Cha\u00eene", !chanTitle[0], H_CHAN);
+    }
     /* volume */
     RECT lv = { rVol.left - S(34), rVol.top, rVol.left - S(6), rVol.bottom };
     text(dc, L"VOL", &lv, C_DIM, fSmall, DT_RIGHT);
@@ -789,7 +801,7 @@ static void draw_check(const DRAWITEMSTRUCT *d, int on) {
     int by = (r.top + r.bottom) / 2, bx = r.left + S(2);
     frect(d->hDC, bx, by - S(8), bx + S(16), by + S(8), on ? C_ACC : C_TROU);
     if (on) { HPEN pn = CreatePen(PS_SOLID, S(2), C_BG), op = SelectObject(d->hDC, pn); MoveToEx(d->hDC, bx + S(3), by, NULL); LineTo(d->hDC, bx + S(7), by + S(4)); LineTo(d->hDC, bx + S(13), by - S(4)); SelectObject(d->hDC, op); DeleteObject(pn); }
-    RECT t = r; t.left = bx + S(26); text(d->hDC, L"Cha\u00eene musicale / radio  (fond anim\u00e9 en vagues)", &t, C_FG, fUI, DT_LEFT);
+    RECT t = r; t.left = bx + S(26); text(d->hDC, dlgChkLbl ? dlgChkLbl : L"Cha\u00eene musicale / radio  (fond anim\u00e9 en vagues)", &t, C_FG, fUI, DT_LEFT);
 }
 static LRESULT CALLBACK DlgProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
@@ -831,7 +843,7 @@ static int ask_entry(const wchar_t *ttl, const wchar_t *l1, const wchar_t *l2, c
     c = CreateWindowExW(0, L"STATIC", l1 ? l1 : L"Nom de la chaîne", WS_CHILD | WS_VISIBLE, S(16), S(12), S(480), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
     hEdName = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, S(16), S(34), S(488), S(26), hDlg, (HMENU)ID_NAME, hInst, NULL); SendMessage(hEdName, WM_SETFONT, (WPARAM)fUI, 1);
     c = CreateWindowExW(0, L"STATIC", l2 ? l2 : L"Adresse du flux", WS_CHILD | WS_VISIBLE, S(16), S(72), S(488), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
-    hEdUrl = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, S(16), S(94), S(488), S(26), hDlg, (HMENU)ID_URL, hInst, NULL); SendMessage(hEdUrl, WM_SETFONT, (WPARAM)fUI, 1);
+    hEdUrl = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | (dlgPwd ? ES_PASSWORD : 0), S(16), S(94), S(488), S(26), hDlg, (HMENU)ID_URL, hInst, NULL); SendMessage(hEdUrl, WM_SETFONT, (WPARAM)fUI, 1);
     if (dlgShowMusic) CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(16), S(128), S(488), S(28), hDlg, (HMENU)90, hInst, NULL);
     else {
     c = CreateWindowExW(0, L"STATIC", hint ? hint : L"", WS_CHILD | WS_VISIBLE, S(16), S(132), S(488), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fSmall, 1);
@@ -852,7 +864,7 @@ static int ask_entry(const wchar_t *ttl, const wchar_t *l1, const wchar_t *l2, c
     }
     EnableWindow(oh_, TRUE); DestroyWindow(hDlg); hDlg = NULL; menuOpen = prevMenu;
     SetForegroundWindow(oh_);
-    dlgPreName[0] = dlgPreUrl[0] = 0; dlgNameRO = 0; dlgShowMusic = 0;
+    dlgPreName[0] = dlgPreUrl[0] = 0; dlgNameRO = 0; dlgShowMusic = 0; dlgPwd = 0; dlgChkLbl = NULL;
     return dlgState == 1;
 }
 
@@ -959,6 +971,508 @@ static void iptv_exec(int c) {
     inval();
 }
 
+/* ================= RESEAUX : dossiers locaux, partages Windows (SMB), FTP, WebDAV ================= */
+typedef struct { wchar_t name[96]; int video; wchar_t url[1100]; wchar_t user[128]; wchar_t pass[128]; int insecure; } NetSrc;
+static NetSrc nets[64]; static int nNets;
+static int netSrc = -1; static wchar_t netRoot[1100], netLoc[1100], netListed[1100];
+typedef struct { wchar_t name[260]; int dir; } NEnt;
+static NEnt *nEnts; static int nEnt, capEnt;
+static HWND hNet; static int netDone;
+static void exe_dir(wchar_t *d);
+static void net_src_menu(void), net_browse(void), net_media_menu(void);
+static HWND net_owner(void) { return hNet ? hNet : (hMgr ? hMgr : hMain); }
+
+/* ----- mots de passe : chiffres avec DPAPI (lies a la session Windows de l'utilisateur) ----- */
+static void net_pw_enc(const wchar_t *pw, char *hex, int cap) {
+    hex[0] = 0; if (!pw[0]) return;
+    char u[400]; w8(pw, u, sizeof u); DATA_BLOB in, out; in.cbData = (DWORD)strlen(u); in.pbData = (BYTE *)u;
+    if (CryptProtectData(&in, L"Lecteur A/V", NULL, NULL, NULL, 0, &out)) {
+        if ((int)out.cbData * 2 + 1 <= cap) for (DWORD i = 0; i < out.cbData; i++) sprintf(hex + i * 2, "%02x", out.pbData[i]);
+        LocalFree(out.pbData);
+    }
+}
+static void net_pw_dec(const char *hex, wchar_t *pw, int cap) {
+    pw[0] = 0; size_t n = strlen(hex) / 2; if (!n) return;
+    BYTE *b = (BYTE *)malloc(n); if (!b) return;
+    for (size_t i = 0; i < n; i++) { unsigned v = 0; sscanf(hex + i * 2, "%2x", &v); b[i] = (BYTE)v; }
+    DATA_BLOB in, out; in.cbData = (DWORD)n; in.pbData = b;
+    if (CryptUnprotectData(&in, NULL, NULL, NULL, NULL, 0, &out)) {
+        char u[400]; DWORD l = out.cbData < 399 ? out.cbData : 399; memcpy(u, out.pbData, l); u[l] = 0; u8w(u, pw, cap);
+        SecureZeroMemory(out.pbData, out.cbData); LocalFree(out.pbData);
+    }
+    free(b);
+}
+
+/* ----- adresses ----- */
+static int net_kind(const wchar_t *u) {                               /* 0 = dossier local / partage Windows, 1 = FTP, 2 = WebDAV (http/https) */
+    if (!_wcsnicmp(u, L"ftp://", 6)) return 1;
+    if (!_wcsnicmp(u, L"http://", 7) || !_wcsnicmp(u, L"https://", 8)) return 2;
+    return 0;
+}
+static int net_is_unc(const wchar_t *u) { return u[0] == L'\\' && u[1] == L'\\'; }
+static void pct_enc(const wchar_t *s, wchar_t *o, int cap) {
+    char u[1500]; w8(s, u, sizeof u); int k = 0;
+    for (const unsigned char *p = (const unsigned char *)u; *p && k < cap - 4; p++) {
+        if ((*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || *p == '-' || *p == '.' || *p == '_' || *p == '~') o[k++] = *p;
+        else { _snwprintf(o + k, 4, L"%%%02X", *p); k += 3; }
+    }
+    o[k] = 0;
+}
+static void pct_dec(const wchar_t *s, wchar_t *o, int cap) {
+    char u[1500], d[1500]; w8(s, u, sizeof u); int k = 0;
+    for (const char *p = u; *p && k < 1498; p++) {
+        if (*p == '%' && isxdigit((unsigned char)p[1]) && isxdigit((unsigned char)p[2])) { char h[3] = { p[1], p[2], 0 }; d[k++] = (char)strtol(h, NULL, 16); p += 2; }
+        else d[k++] = *p;
+    }
+    d[k] = 0; u8w(d, o, cap);
+}
+static void net_norm(NetSrc *n) {                                      /* nettoie l'adresse saisie, retire user:mot de passe@ integres a l'URL */
+    wchar_t *u = n->url; while (*u == L' ') u++; if (u != n->url) memmove(n->url, u, (wcslen(u) + 1) * sizeof(wchar_t));
+    size_t l = wcslen(n->url); while (l && (n->url[l - 1] == L' ' || n->url[l - 1] == L'"')) n->url[--l] = 0;
+    if (n->url[0] == L'"') memmove(n->url, n->url + 1, wcslen(n->url) * sizeof(wchar_t));
+    if (!_wcsnicmp(n->url, L"smb://", 6)) { wchar_t t[1100]; _snwprintf(t, 1099, L"\\\\%s", n->url + 6); t[1099] = 0; wcscpy(n->url, t); for (wchar_t *p = n->url; *p; p++) if (*p == L'/') *p = L'\\'; }
+    else if (!_wcsnicmp(n->url, L"webdav://", 9) || !_wcsnicmp(n->url, L"dav://", 6)) { wchar_t t[1100]; const wchar_t *r = wcsstr(n->url, L"://") + 3; _snwprintf(t, 1099, L"http://%s", r); t[1099] = 0; wcscpy(n->url, t); }
+    else if (!_wcsnicmp(n->url, L"webdavs://", 10) || !_wcsnicmp(n->url, L"davs://", 7)) { wchar_t t[1100]; const wchar_t *r = wcsstr(n->url, L"://") + 3; _snwprintf(t, 1099, L"https://%s", r); t[1099] = 0; wcscpy(n->url, t); }
+    int k = net_kind(n->url);
+    if (k) {
+        wchar_t *at = wcschr(n->url, L'@'), *sl = wcschr(n->url + 8, L'/');
+        if (at && (!sl || at < sl)) {                                  /* user:pass@hote */
+            wchar_t cred[300]; const wchar_t *st = wcsstr(n->url, L"://") + 3; size_t cl = (size_t)(at - st); if (cl > 299) cl = 299; wcsncpy(cred, st, cl); cred[cl] = 0;
+            wchar_t *co = wcschr(cred, L':'); if (co) { *co = 0; pct_dec(co + 1, n->pass, 128); }
+            pct_dec(cred, n->user, 128);
+            wchar_t t[1100]; _snwprintf(t, 1099, L"%.*s%s", (int)(st - n->url), n->url, at + 1); t[1099] = 0; wcscpy(n->url, t);
+        }
+        l = wcslen(n->url); if (n->url[l - 1] != L'/' && l < 1098) { n->url[l] = L'/'; n->url[l + 1] = 0; }
+        if (!wcschr(n->url + 8, L'/')) wcscat(n->url, L"/");
+    } else {
+        for (wchar_t *p = n->url; *p; p++) if (*p == L'/') *p = L'\\';
+        l = wcslen(n->url); if (l && n->url[l - 1] != L'\\' && l < 1098) { n->url[l] = L'\\'; n->url[l + 1] = 0; }
+    }
+}
+static void net_parent(wchar_t *loc) {
+    size_t l = wcslen(loc); if (l && (loc[l - 1] == L'\\' || loc[l - 1] == L'/')) loc[--l] = 0;
+    wchar_t *a = wcsrchr(loc, L'\\'), *b = wcsrchr(loc, L'/'); wchar_t *c = a > b ? a : b; if (c) c[1] = 0;
+    if (wcslen(loc) < wcslen(netRoot)) wcscpy(loc, netRoot);
+}
+static void net_join(const wchar_t *loc, const wchar_t *name, int dir, wchar_t *out, int cap) {
+    if (net_kind(loc)) { wchar_t e[800]; pct_enc(name, e, 800); _snwprintf(out, cap - 1, L"%s%s%s", loc, e, dir ? L"/" : L""); }
+    else _snwprintf(out, cap - 1, L"%s%s%s", loc, name, dir ? L"\\" : L"");
+    out[cap - 1] = 0;
+}
+static void net_fname(const wchar_t *loc, wchar_t *out, int cap) {     /* dernier element du chemin, pour l'affichage */
+    wchar_t t[1100]; wcsncpy(t, loc, 1099); t[1099] = 0; size_t l = wcslen(t);
+    if (l && (t[l - 1] == L'\\' || t[l - 1] == L'/')) t[--l] = 0;
+    wchar_t *a = wcsrchr(t, L'\\'), *b = wcsrchr(t, L'/'); wchar_t *c = a > b ? a : b;
+    wchar_t r[300]; wcsncpy(r, c ? c + 1 : t, 299); r[299] = 0;
+    if (net_kind(loc)) pct_dec(r, out, cap); else { wcsncpy(out, r, cap - 1); out[cap - 1] = 0; }
+}
+
+/* ----- persistance : reseaux.txt a cote de l'exe (hors du dossier iptv : jamais exporte dans les zip) ----- */
+static void net_path(wchar_t *p) { exe_dir(p); wcscat(p, L"\\reseaux.txt"); }
+static void net_load(void) {
+    nNets = 0; wchar_t p[MAX_PATH]; net_path(p); char *t = read_all(p); if (!t) return;
+    char *s = t;
+    while (*s && nNets < 64) {
+        char *e = strchr(s, '\n'); if (e) *e = 0;
+        size_t l = strlen(s); while (l && s[l - 1] == '\r') s[--l] = 0;
+        char *f[6] = { s, "", "", "", "", "" }; int k = 1; char *q = s;
+        while (k < 6 && (q = strchr(q, '\t'))) { *q++ = 0; f[k++] = q; }
+        if (k >= 3 && f[0][0]) {
+            NetSrc *n = &nets[nNets++]; memset(n, 0, sizeof *n);
+            u8w(f[0], n->name, 96); n->video = f[1][0] == 'V'; u8w(f[2], n->url, 1100); u8w(f[3], n->user, 128); net_pw_dec(f[4], n->pass, 128); n->insecure = f[5][0] == '1';
+            net_norm(n);
+        }
+        s = e ? e + 1 : s + strlen(s);
+    }
+    free(t);
+}
+static void net_save(void) {
+    wchar_t p[MAX_PATH]; net_path(p);
+    HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (h == INVALID_HANDLE_VALUE) return;
+    for (int i = 0; i < nNets; i++) {
+        char n[300], u[3300], us[400], hx[1500], line[5600]; w8(nets[i].name, n, sizeof n); w8(nets[i].url, u, sizeof u); w8(nets[i].user, us, sizeof us);
+        net_pw_enc(nets[i].pass, hx, sizeof hx);
+        int l = snprintf(line, sizeof line, "%s\t%c\t%s\t%s\t%s\t%d\r\n", n, nets[i].video ? 'V' : 'A', u, us, hx, nets[i].insecure); DWORD w; WriteFile(h, line, l, &w, NULL);
+    }
+    CloseHandle(h);
+}
+
+/* ----- types de fichiers lus ----- */
+static int net_is_media(const wchar_t *nm, int video) {
+    static const wchar_t *A[] = { L"mp3", L"flac", L"wav", L"ogg", L"oga", L"opus", L"m4a", L"aac", L"wma", L"ape", L"alac", L"aif", L"aiff", L"mka", L"mpc", L"wv", L"dsf", L"dff", L"ac3", L"eac3", L"dts", L"mp2", L"m4b", L"weba", L"tta", NULL };
+    static const wchar_t *V[] = { L"mkv", L"mp4", L"avi", L"mov", L"wmv", L"flv", L"webm", L"m4v", L"ts", L"m2ts", L"mts", L"mpg", L"mpeg", L"vob", L"divx", L"3gp", L"ogv", L"rmvb", L"asf", L"mxf", L"iso", NULL };
+    const wchar_t *d = wcsrchr(nm, L'.'); if (!d) return 0; d++;
+    const wchar_t **L = video ? V : A; for (int i = 0; L[i]; i++) if (!_wcsicmp(d, L[i])) return 1;
+    return 0;
+}
+
+/* ----- listage d'un dossier ----- */
+enum { NL_FAIL = 0, NL_OK = 1, NL_AUTH = 2, NL_CERT = 3 };
+static DWORD net_lasterr;
+static int ents_add(const wchar_t *nm, int dir) {
+    if (!nm[0] || !wcscmp(nm, L".") || !wcscmp(nm, L"..")) return 1;
+    if (nEnt >= capEnt) { int nc = capEnt ? capEnt * 2 : 512; if (nc > 20000) nc = 20000; if (nEnt >= nc) return 0;
+        NEnt *p = (NEnt *)realloc(nEnts, (size_t)nc * sizeof(NEnt)); if (!p) return 0; nEnts = p; capEnt = nc; }
+    wcsncpy(nEnts[nEnt].name, nm, 259); nEnts[nEnt].name[259] = 0; nEnts[nEnt].dir = dir; nEnt++; return 1;
+}
+static int ent_cmp(const void *a, const void *b) { return StrCmpLogicalW(((const NEnt *)a)->name, ((const NEnt *)b)->name); }
+
+static wchar_t netConnShare[300], netConnUser[128];
+static void net_unc_connect(const NetSrc *s, const wchar_t *loc) {     /* ouvre la session SMB avec les identifiants enregistres */
+    if (!s->user[0]) return;
+    wchar_t rem[300]; const wchar_t *a = wcschr(loc + 2, L'\\'); if (!a) return;
+    const wchar_t *b = wcschr(a + 1, L'\\'); size_t n = b ? (size_t)(b - loc) : wcslen(loc); if (n > 299) n = 299; wcsncpy(rem, loc, n); rem[n] = 0;
+    if (!_wcsicmp(rem, netConnShare) && !wcscmp(s->user, netConnUser)) return;
+    NETRESOURCEW nr; memset(&nr, 0, sizeof nr); nr.dwType = RESOURCETYPE_DISK; nr.lpRemoteName = rem;
+    DWORD r = WNetAddConnection2W(&nr, s->pass, s->user, 0);
+    if (r == ERROR_SESSION_CREDENTIAL_CONFLICT || r == ERROR_ALREADY_ASSIGNED) { WNetCancelConnection2W(rem, 0, TRUE); r = WNetAddConnection2W(&nr, s->pass, s->user, 0); }
+    if (r == NO_ERROR) { wcscpy(netConnShare, rem); wcscpy(netConnUser, s->user); } else netConnShare[0] = 0;
+}
+static int net_list_local(const NetSrc *s, const wchar_t *loc) {
+    int unc = net_is_unc(loc); if (unc) net_unc_connect(s, loc);
+    wchar_t pat[1210]; _snwprintf(pat, 1209, L"%s*", loc); pat[1209] = 0;
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError(); net_lasterr = e; if (e == ERROR_FILE_NOT_FOUND) return NL_OK;
+        if (unc && (e == ERROR_ACCESS_DENIED || e == ERROR_LOGON_FAILURE || e == ERROR_SESSION_CREDENTIAL_CONFLICT || e == ERROR_BAD_USERNAME || e == 1244 || e == 86 || e == ERROR_NOT_AUTHENTICATED || e == 1331 || e == 1326)) return NL_AUTH;
+        return NL_FAIL;
+    }
+    do { if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue; ents_add(fd.cFileName, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0); } while (FindNextFileW(h, &fd));
+    FindClose(h); return NL_OK;
+}
+static int net_crack(const wchar_t *loc, wchar_t *host, wchar_t *path, int *scheme, int *port) {
+    URL_COMPONENTSW uc; memset(&uc, 0, sizeof uc); uc.dwStructSize = sizeof uc;
+    uc.lpszHostName = host; uc.dwHostNameLength = 256; uc.lpszUrlPath = path; uc.dwUrlPathLength = 1100;
+    if (!InternetCrackUrlW(loc, 0, 0, &uc)) return 0;
+    *scheme = (int)uc.nScheme; *port = (int)uc.nPort; if (!path[0]) wcscpy(path, L"/"); return 1;
+}
+static int net_list_ftp(const NetSrc *s, const wchar_t *loc) {
+    wchar_t host[260], path[1110]; int sc, port; if (!net_crack(loc, host, path, &sc, &port)) { net_lasterr = ERROR_INVALID_PARAMETER; return NL_FAIL; }
+    HINTERNET hi = InternetOpenW(L"LecteurAV", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0); if (!hi) return NL_FAIL;
+    DWORD to = 12000; InternetSetOptionW(hi, INTERNET_OPTION_CONNECT_TIMEOUT, &to, sizeof to); InternetSetOptionW(hi, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof to);
+    HINTERNET hc = InternetConnectW(hi, host, (INTERNET_PORT)(port ? port : 21), s->user[0] ? s->user : NULL, s->user[0] ? s->pass : NULL, INTERNET_SERVICE_FTP, INTERNET_FLAG_PASSIVE, 0);
+    if (!hc) { DWORD e = GetLastError(); net_lasterr = e; InternetCloseHandle(hi); return (e == ERROR_INTERNET_LOGIN_FAILURE || e == ERROR_INTERNET_INCORRECT_PASSWORD || e == ERROR_INTERNET_INCORRECT_USER_NAME) ? NL_AUTH : NL_FAIL; }
+    wchar_t dir[1110]; pct_dec(path, dir, 1110); int r = NL_OK;
+    if (!FtpSetCurrentDirectoryW(hc, dir)) { net_lasterr = GetLastError(); r = s->user[0] ? NL_FAIL : NL_AUTH; }
+    else {
+        WIN32_FIND_DATAW fd; HINTERNET hf = FtpFindFirstFileW(hc, L"*", &fd, INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE, 0);
+        if (hf) { do { ents_add(fd.cFileName, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0); } while (InternetFindNextFileW(hf, &fd)); InternetCloseHandle(hf); }
+        else if (GetLastError() != ERROR_NO_MORE_FILES) { net_lasterr = GetLastError(); r = NL_FAIL; }
+    }
+    InternetCloseHandle(hc); InternetCloseHandle(hi); return r;
+}
+
+/* WebDAV : PROPFIND Depth 1, lecture tolerante du XML (prefixe d:, D:, ou aucun) */
+static const char *xml_tag(const char *s, const char *name, int close) {
+    size_t ln = strlen(name);
+    for (; s && (s = strchr(s, '<')); s++) {
+        const char *q = s + 1;
+        if (close) { if (*q != '/') continue; q++; } else if (*q == '/' || *q == '?' || *q == '!') continue;
+        const char *c = q; while (*c && *c != '>' && *c != ' ' && *c != '/' && *c != ':') c++;
+        if (*c == ':') q = c + 1;
+        if (!strncmp(q, name, ln) && (q[ln] == '>' || q[ln] == ' ' || q[ln] == '/' || q[ln] == '\r' || q[ln] == '\n')) return s;
+    }
+    return NULL;
+}
+static void xml_unesc(char *s) {
+    static const char *E[] = { "&amp;", "&lt;", "&gt;", "&quot;", "&apos;" }; static const char R[] = { '&', '<', '>', '"', '\'' };
+    char *o = s; while (*s) { int hit = 0; if (*s == '&') for (int i = 0; i < 5; i++) { size_t l = strlen(E[i]); if (!strncmp(s, E[i], l)) { *o++ = R[i]; s += l; hit = 1; break; } } if (!hit) *o++ = *s++; }
+    *o = 0;
+}
+static void dav_parse(const char *x, const wchar_t *reqPath) {
+    size_t n = strlen(x); char *lx = (char *)malloc(n + 1); if (!lx) return;
+    for (size_t i = 0; i <= n; i++) lx[i] = (char)tolower((unsigned char)x[i]);
+    wchar_t req[1110]; pct_dec(reqPath, req, 1110); { size_t l = wcslen(req); while (l > 1 && req[l - 1] == L'/') req[--l] = 0; }
+    const char *p = lx;
+    while ((p = xml_tag(p, "response", 0)) != NULL) {
+        const char *end = xml_tag(p + 1, "response", 1); if (!end) end = lx + n;
+        const char *hp = xml_tag(p, "href", 0);
+        if (hp && hp < end) {
+            const char *hs = strchr(hp, '>');
+            if (hs) { hs++; const char *he = strchr(hs, '<');
+                if (he && he < end) {
+                    char href[1500]; size_t hl = (size_t)(he - hs); if (hl > 1499) hl = 1499; memcpy(href, x + (hs - lx), hl); href[hl] = 0; xml_unesc(href);
+                    char *pa = href; if (!strncmp(pa, "http", 4)) { char *r = strstr(pa, "://"); if (r) { r = strchr(r + 3, '/'); pa = r ? r : (char *)"/"; } }
+                    wchar_t w[1500], dec[1500]; u8w(pa, w, 1500); pct_dec(w, dec, 1500);
+                    size_t l = wcslen(dec); while (l > 1 && dec[l - 1] == L'/') dec[--l] = 0;
+                    if (wcscmp(dec, req)) {
+                        const char *cp = xml_tag(p, "collection", 0); int isdir = cp && cp < end;
+                        wchar_t *sl = wcsrchr(dec, L'/'); ents_add(sl ? sl + 1 : dec, isdir);
+                    }
+                } }
+        }
+        p = end;
+    }
+    free(lx);
+}
+static void b64(const unsigned char *in, int n, char *o) {
+    static const char T[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"; int k = 0;
+    for (int i = 0; i < n; i += 3) {
+        unsigned v = in[i] << 16 | (i + 1 < n ? in[i + 1] << 8 : 0) | (i + 2 < n ? in[i + 2] : 0);
+        o[k++] = T[v >> 18 & 63]; o[k++] = T[v >> 12 & 63]; o[k++] = i + 1 < n ? T[v >> 6 & 63] : '='; o[k++] = i + 2 < n ? T[v & 63] : '=';
+    }
+    o[k] = 0;
+}
+static int net_list_dav(NetSrc *s, const wchar_t *loc) {
+    wchar_t host[260], path[1110]; int sc, port; if (!net_crack(loc, host, path, &sc, &port)) { net_lasterr = ERROR_INVALID_PARAMETER; return NL_FAIL; }
+    int https = sc == INTERNET_SCHEME_HTTPS;
+    HINTERNET hi = InternetOpenW(L"LecteurAV", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0); if (!hi) return NL_FAIL;
+    DWORD to = 15000; InternetSetOptionW(hi, INTERNET_OPTION_CONNECT_TIMEOUT, &to, sizeof to); InternetSetOptionW(hi, INTERNET_OPTION_RECEIVE_TIMEOUT, &to, sizeof to);
+    HINTERNET hc = InternetConnectW(hi, host, (INTERNET_PORT)(port ? port : (https ? 443 : 80)), NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    if (!hc) { net_lasterr = GetLastError(); InternetCloseHandle(hi); return NL_FAIL; }
+    DWORD fl = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI | (https ? INTERNET_FLAG_SECURE : 0);
+    if (https && s->insecure) fl |= INTERNET_FLAG_IGNORE_CERT_CN_INVALID | INTERNET_FLAG_IGNORE_CERT_DATE_INVALID;
+    int r = NL_FAIL; char *buf = NULL; size_t len = 0;
+    HINTERNET hr = HttpOpenRequestW(hc, L"PROPFIND", path, NULL, NULL, NULL, fl, 0);
+    if (hr) {
+        if (s->user[0]) { InternetSetOptionW(hr, INTERNET_OPTION_USERNAME, (LPVOID)s->user, (DWORD)wcslen(s->user)); InternetSetOptionW(hr, INTERNET_OPTION_PASSWORD, (LPVOID)s->pass, (DWORD)wcslen(s->pass)); }
+        if (https && s->insecure) { DWORD f = 0, sz = sizeof f; InternetQueryOptionW(hr, INTERNET_OPTION_SECURITY_FLAGS, &f, &sz);
+            f |= SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_REVOCATION | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID; InternetSetOptionW(hr, INTERNET_OPTION_SECURITY_FLAGS, &f, sizeof f); }
+        static const char body[] = "<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>";
+        wchar_t hdr[1200] = L"Depth: 1\r\nContent-Type: text/xml; charset=\"utf-8\"\r\n";
+        if (s->user[0]) { char c8[300], e64[500]; wchar_t u[300], w64[500]; _snwprintf(u, 299, L"%s:%s", s->user, s->pass); u[299] = 0; w8(u, c8, sizeof c8); b64((unsigned char *)c8, (int)strlen(c8), e64);
+            MultiByteToWideChar(CP_ACP, 0, e64, -1, w64, 500); _snwprintf(hdr + wcslen(hdr), 1100, L"Authorization: Basic %s\r\n", w64); hdr[1199] = 0; }
+        if (!HttpSendRequestW(hr, hdr, (DWORD)-1, (LPVOID)body, (DWORD)strlen(body))) {
+            DWORD e = GetLastError(); net_lasterr = e;
+            if (e == ERROR_INTERNET_INVALID_CA || e == ERROR_INTERNET_SEC_CERT_CN_INVALID || e == ERROR_INTERNET_SEC_CERT_DATE_INVALID || e == ERROR_INTERNET_SEC_CERT_ERRORS || e == ERROR_INTERNET_SEC_CERT_REV_FAILED) r = NL_CERT;
+            else if (e == ERROR_INTERNET_INCORRECT_PASSWORD || e == ERROR_INTERNET_LOGIN_FAILURE) r = NL_AUTH;
+        } else {
+            DWORD code = 0, cl = sizeof code; HttpQueryInfoW(hr, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &code, &cl, NULL);
+            if (code == 207 || code == 200) {
+                size_t cap = 65536; buf = (char *)malloc(cap); DWORD got;
+                while (buf && len < 8u * 1024 * 1024) {
+                    if (len + 32768 > cap) { cap *= 2; char *nb = (char *)realloc(buf, cap); if (!nb) break; buf = nb; }
+                    if (!InternetReadFile(hr, buf + len, 32768, &got) || !got) break; len += got;
+                }
+                if (buf) { buf[len] = 0; dav_parse(buf, path); r = NL_OK; }
+            } else if (code == 401 || code == 403) { net_lasterr = code; r = NL_AUTH; }
+            else net_lasterr = 20000 + code;
+        }
+        InternetCloseHandle(hr);
+    } else net_lasterr = GetLastError();
+    free(buf); InternetCloseHandle(hc); InternetCloseHandle(hi); return r;
+}
+static int net_list(NetSrc *s, const wchar_t *loc) {
+    nEnt = 0; int k = net_kind(loc); HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT)); net_lasterr = 0;
+    int r = k == 1 ? net_list_ftp(s, loc) : k == 2 ? net_list_dav(s, loc) : net_list_local(s, loc);
+    SetCursor(old);
+    if (r == NL_OK && nEnt > 1) qsort(nEnts, nEnt, sizeof(NEnt), ent_cmp);
+    return r;
+}
+
+/* ----- authentification : dialogue identifiant / mot de passe, enregistre (chiffre) ----- */
+static wchar_t *trim(wchar_t *u);
+static int dlg_pwd_ask(const wchar_t *ttl, const wchar_t *userLabel, NetSrc *s, int keepPassIfEmpty) {
+    dlgOwner = net_owner(); wcscpy(dlgPreName, s->user); dlgPwd = 1;
+    int ok = ask_entry(ttl, userLabel, L"Mot de passe  (enregistr\u00e9 chiffr\u00e9, li\u00e9 \u00e0 votre session Windows)", L"", L"OK");
+    dlgOwner = NULL; if (!ok) return 0;
+    wchar_t *u = trim(dlgName); wcsncpy(s->user, u, 127); s->user[127] = 0;
+    if (!s->user[0]) { s->pass[0] = 0; return 1; }
+    if (dlgUrl[0] || !keepPassIfEmpty) { wcsncpy(s->pass, dlgUrl, 127); s->pass[127] = 0; }
+    return 1;
+}
+static int net_ask_login(NetSrc *s) {
+    wchar_t t[200]; _snwprintf(t, 199, L"Authentification \u2014 %s", s->name); t[199] = 0;
+    return dlg_pwd_ask(t, L"Utilisateur  (DOMAINE\\utilisateur pour un partage Windows)", s, 0);
+}
+static int net_fetch(NetSrc *s, const wchar_t *loc) {                 /* liste "loc" ; demande l'authentification / le certificat si besoin */
+    for (int tries = 0; tries < 4; tries++) {
+        int r = net_list(s, loc);
+        if (r == NL_OK) { wcscpy(netListed, loc); return 1; }
+        if (r == NL_AUTH && tries < 3) { if (!net_ask_login(s)) return 0; netConnShare[0] = 0; net_save(); continue; }
+        if (r == NL_CERT && !s->insecure) {
+            if (MessageBoxW(net_owner(), L"Le certificat du serveur n'est pas reconnu (auto-sign\u00e9, expir\u00e9 ou nom diff\u00e9rent).\n\nContinuer quand m\u00eame avec cette source ?", L"R\u00e9seaux", MB_YESNO | MB_ICONWARNING) == IDYES) { s->insecure = 1; net_save(); continue; }
+            return 0;
+        }
+        break;
+    }
+    wchar_t sysmsg[300] = L"", m[800]; DWORD e = net_lasterr;
+    if (e >= 20000) _snwprintf(sysmsg, 299, L"R\u00e9ponse du serveur : HTTP %lu", e - 20000);
+    else if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS, GetModuleHandleW(L"wininet.dll"), e, 0, sysmsg, 299, NULL)) _snwprintf(sysmsg, 299, L"Code d'erreur %lu", e);
+    sysmsg[299] = 0; { size_t l = wcslen(sysmsg); while (l && (sysmsg[l - 1] == L'\r' || sysmsg[l - 1] == L'\n' || sysmsg[l - 1] == L' ')) sysmsg[--l] = 0; }
+    _snwprintf(m, 799, L"Impossible d'ouvrir \u00ab %s \u00bb.\n\n%s", s->name, sysmsg); m[799] = 0;
+    MessageBoxW(net_owner(), m, L"R\u00e9seaux", MB_ICONERROR); return 0;
+}
+
+/* ----- menus : source > dossier > sous-dossier > media ----- */
+static void net_set_folder_name(void) { if (!wcscmp(netLoc, netRoot)) netFolderName[0] = 0; else net_fname(netLoc, netFolderName, 260); }
+static void net_add_grouped(HMENU m, int wantDir, int baseId, const wchar_t *prefix) {
+    int n = 0; for (int i = 0; i < nEnt; i++) if (nEnts[i].dir == wantDir && (wantDir || net_is_media(nEnts[i].name, nets[netSrc].video))) n++;
+    if (!n) return;
+    if (n <= 70) {
+        for (int i = 0; i < nEnt; i++) if (nEnts[i].dir == wantDir && (wantDir || net_is_media(nEnts[i].name, nets[netSrc].video))) {
+            wchar_t e[300], t[320]; esc_amp(nEnts[i].name, e, 300); _snwprintf(t, 319, L"%s%s", prefix, e); t[319] = 0; AppendMenuW(m, MF_STRING, baseId + i, t); }
+    } else for (int b = 0; b <= 26; b++) {
+        HMENU sm = CreatePopupMenu(); int cnt = 0;
+        for (int i = 0; i < nEnt; i++) {
+            if (nEnts[i].dir != wantDir || (!wantDir && !net_is_media(nEnts[i].name, nets[netSrc].video))) continue;
+            wchar_t ch = towupper(nEnts[i].name[0]); int idx = (ch >= L'A' && ch <= L'Z') ? ch - L'A' : 26;
+            if (idx == b) { wchar_t e[300], t[320]; esc_amp(nEnts[i].name, e, 300); _snwprintf(t, 319, L"%s%s", prefix, e); t[319] = 0; AppendMenuW(sm, MF_STRING, baseId + i, t); cnt++; }
+        }
+        if (cnt) { wchar_t t[32]; if (b < 26) _snwprintf(t, 31, L"%c  (%d)", L'A' + b, cnt); else _snwprintf(t, 31, L"#  (%d)", cnt); t[31] = 0; AppendMenuW(m, MF_POPUP, (UINT_PTR)sm, t); }
+        else DestroyMenu(sm);
+    }
+}
+static void net_play(int idx) {
+    NetSrc *s = &nets[netSrc]; wchar_t tgt[2600], nm[300];
+    if (net_kind(netLoc) == 0) _snwprintf(tgt, 2599, L"%s%s", netLoc, nEnts[idx].name);
+    else {
+        wchar_t host[260], path[1110], eu[400] = L"", ep[400] = L"", cred[820] = L"", fn[800]; int sc, port; if (!net_crack(netLoc, host, path, &sc, &port)) return;
+        if (s->user[0]) { pct_enc(s->user, eu, 400); if (s->pass[0]) { pct_enc(s->pass, ep, 400); _snwprintf(cred, 819, L"%s:%s@", eu, ep); } else _snwprintf(cred, 819, L"%s@", eu); cred[819] = 0; }
+        pct_enc(nEnts[idx].name, fn, 800);
+        wchar_t pt[40] = L""; if (port) _snwprintf(pt, 39, L":%d", port);
+        _snwprintf(tgt, 2599, L"%s://%s%s%s%s%s", sc == INTERNET_SCHEME_FTP ? L"ftp" : sc == INTERNET_SCHEME_HTTPS ? L"https" : L"http", cred, host, pt, path, fn);
+    }
+    tgt[2599] = 0; load_file(tgt);
+    wcsncpy(nm, nEnts[idx].name, 299); nm[299] = 0; wchar_t *d = wcsrchr(nm, L'.'); if (d && d != nm) *d = 0;
+    wcsncpy(chanTitle, nm, 255); chanTitle[255] = 0; inval();
+}
+static void net_media_menu(void) {
+    if (netSrc < 0 || netSrc >= nNets) { net_src_menu(); return; }
+    if (wcscmp(netListed, netLoc) && !net_fetch(&nets[netSrc], netLoc)) return;
+    HMENU m = CreatePopupMenu(); int nf = 0;
+    for (int i = 0; i < nEnt; i++) if (!nEnts[i].dir && net_is_media(nEnts[i].name, nets[netSrc].video)) nf++;
+    AppendMenuW(m, MF_STRING, 1, L"\u25C2  Dossiers"); AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    if (!nf) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, nets[netSrc].video ? L"Aucune vid\u00e9o dans ce dossier" : L"Aucun fichier audio dans ce dossier");
+    else net_add_grouped(m, 0, 30000, L"");
+    int c = run_menu(m, rChan);
+    if (c == 1) net_browse(); else if (c >= 30000 && c < 50000) net_play(c - 30000);
+}
+static void net_browse(void) {
+    if (netSrc < 0 || netSrc >= nNets) { net_src_menu(); return; }
+    for (;;) {
+        if (!net_fetch(&nets[netSrc], netLoc)) { if (wcscmp(netLoc, netRoot)) { net_parent(netLoc); netListed[0] = 0; net_set_folder_name(); inval(); } return; }
+        net_set_folder_name(); inval();
+        HMENU m = CreatePopupMenu(); int nd = 0, nf = 0;
+        for (int i = 0; i < nEnt; i++) { if (nEnts[i].dir) nd++; else if (net_is_media(nEnts[i].name, nets[netSrc].video)) nf++; }
+        wchar_t hd[320], e[300]; net_fname(netLoc, e, 300); _snwprintf(hd, 319, L"%s  \u2014  %s", nets[netSrc].name, wcscmp(netLoc, netRoot) ? e : L"racine"); hd[319] = 0;
+        { wchar_t he[340]; esc_amp(hd, he, 340); AppendMenuW(m, MF_STRING | MF_GRAYED, 0, he); }
+        if (wcscmp(netLoc, netRoot)) AppendMenuW(m, MF_STRING, 1, L"\u25C2  Dossier parent");
+        if (nd) net_add_grouped(m, 1, 1000, L"\u25B8  ");
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+        { wchar_t t[120]; _snwprintf(t, 119, nets[netSrc].video ? L"\u25B6  Vid\u00e9os de ce dossier  (%d)" : L"\u266A  Musiques de ce dossier  (%d)", nf); t[119] = 0; AppendMenuW(m, MF_STRING | (nf ? 0 : MF_GRAYED), 2, t); }
+        AppendMenuW(m, MF_STRING, 3, L"Actualiser");
+        int c = run_menu(m, rCat);
+        if (c == 1) { net_parent(netLoc); netListed[0] = 0; continue; }
+        if (c >= 1000 && c < 21000) { wchar_t nl[1300]; net_join(netLoc, nEnts[c - 1000].name, 1, nl, 1300); wcscpy(netLoc, nl); netListed[0] = 0; continue; }
+        if (c == 2) { net_media_menu(); return; }
+        if (c == 3) { netListed[0] = 0; continue; }
+        return;
+    }
+}
+static void net_src_menu(void) {
+    HMENU m = CreatePopupMenu();
+    for (int i = 0; i < nNets; i++) { wchar_t e[200], t[260]; esc_amp(nets[i].name, e, 200); _snwprintf(t, 259, L"%s   %s", nets[i].video ? L"[Vid\u00e9o]" : L"[Audio]", e); t[259] = 0; AppendMenuW(m, MF_STRING | (i == netSrc ? MF_CHECKED : 0), 500 + i, t); }
+    if (!nNets) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Aucune source : G\u00e9rer les listes \u2192 Dossiers && r\u00e9seaux");
+    int c = run_menu(m, rLang);
+    if (c >= 500 && c < 500 + nNets) {
+        netSrc = c - 500; wcscpy(netRoot, nets[netSrc].url); wcscpy(netLoc, netRoot); netListed[0] = 0;
+        wcscpy(netSrcName, nets[netSrc].name); netFolderName[0] = 0; chanTitle[0] = 0; inval(); net_browse();
+    }
+}
+
+/* ----- fenetre "Dossiers & reseaux" (dans la gestion des listes) ----- */
+static HWND hNetLv;
+static void netmgr_fill(void) {
+    ListView_DeleteAllItems(hNetLv);
+    for (int i = 0; i < nNets; i++) {
+        LVITEM it; memset(&it, 0, sizeof it); it.mask = LVIF_TEXT; it.iItem = i; it.pszText = nets[i].name; int r = ListView_InsertItem(hNetLv, &it);
+        int k = net_kind(nets[i].url);
+        ListView_SetItemText(hNetLv, r, 1, nets[i].video ? L"Vid\u00e9o" : L"Audio");
+        ListView_SetItemText(hNetLv, r, 2, k == 1 ? L"FTP" : k == 2 ? L"WebDAV" : net_is_unc(nets[i].url) ? L"Partage Windows" : L"Local");
+        ListView_SetItemText(hNetLv, r, 3, nets[i].url); ListView_SetItemText(hNetLv, r, 4, nets[i].user);
+    }
+}
+static int netmgr_sel(void) { return ListView_GetNextItem(hNetLv, -1, LVNI_SELECTED); }
+static int net_edit(NetSrc *n, const wchar_t *startUrl, int isNew) {              /* nom + adresse + audio/video, puis identifiants si distant */
+    NetSrc t = *n;
+    dlgOwner = hNet; dlgShowMusic = 1; dlgMusic = !t.video; dlgChkLbl = L"Contenu audio (musique)  \u2014  d\u00e9coch\u00e9 : vid\u00e9o";
+    wcscpy(dlgPreName, t.name); wcsncpy(dlgPreUrl, startUrl ? startUrl : t.url, 1099);
+    int ok = ask_entry(isNew ? L"Ajouter une source (dossier / r\u00e9seau)" : L"Modifier la source", L"Nom de la source",
+                       L"Adresse :  dossier, \\\\serveur\\partage, ftp://h\u00f4te/dossier, https://h\u00f4te/webdav/", L"", L"Suivant");
+    dlgOwner = NULL; if (!ok) return 0;
+    wcsncpy(t.name, dlgName, 95); t.name[95] = 0; wcsncpy(t.url, dlgUrl, 1099); t.url[1099] = 0; t.video = !dlgMusic;
+    wchar_t *nm = trim(t.name); if (nm != t.name) memmove(t.name, nm, (wcslen(nm) + 1) * sizeof(wchar_t));
+    net_norm(&t);
+    if (!t.name[0] || !t.url[0]) { MessageBoxW(hNet, L"Le nom et l'adresse sont obligatoires.", L"R\u00e9seaux", MB_ICONINFORMATION); return 0; }
+    if (net_kind(t.url) || net_is_unc(t.url)) {
+        dlg_pwd_ask(L"Authentification (facultative)", L"Utilisateur  (vide : anonyme / session Windows actuelle)", &t, 1);
+    } else { t.user[0] = 0; t.pass[0] = 0; }
+    *n = t; return 1;
+}
+static void netmgr_do(int id) {
+    if (id == 401 || id == 402) {
+        if (nNets >= 64) return;
+        NetSrc n; memset(&n, 0, sizeof n); wchar_t pick[MAX_PATH] = L"";
+        if (id == 401) {
+            CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+            BROWSEINFOW bi; memset(&bi, 0, sizeof bi); bi.hwndOwner = hNet; bi.lpszTitle = L"Choisissez le dossier \u00e0 ajouter"; bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+            LPITEMIDLIST pl = SHBrowseForFolderW(&bi); if (!pl) return; SHGetPathFromIDListW(pl, pick); CoTaskMemFree(pl);
+            const wchar_t *b = wcsrchr(pick, L'\\'); wcsncpy(n.name, b && b[1] ? b + 1 : pick, 95);
+        }
+        if (net_edit(&n, id == 401 ? pick : NULL, 1)) { nets[nNets++] = n; net_save(); netmgr_fill(); }
+    } else if (id == 403) {
+        int s = netmgr_sel(); if (s < 0) return; NetSrc n = nets[s];
+        if (net_edit(&n, NULL, 0)) { nets[s] = n; net_save(); netmgr_fill(); if (netSrc == s) { netSrc = -1; netSrcName[0] = 0; netFolderName[0] = 0; netListed[0] = 0; } }
+    } else if (id == 404) {
+        int s = netmgr_sel(); if (s < 0) return; wchar_t q[200]; _snwprintf(q, 199, L"Supprimer la source \u00ab %s \u00bb ?\n(Les fichiers ne sont pas touch\u00e9s ; les identifiants enregistr\u00e9s sont effac\u00e9s.)", nets[s].name); q[199] = 0;
+        if (MessageBoxW(hNet, q, L"R\u00e9seaux", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+        for (int i = s; i < nNets - 1; i++) nets[i] = nets[i + 1]; nNets--; memset(&nets[nNets], 0, sizeof nets[0]);
+        netSrc = -1; netSrcName[0] = 0; netFolderName[0] = 0; netListed[0] = 0; net_save(); netmgr_fill();
+    } else if (id == 405) {
+        int s = netmgr_sel(); if (s < 0) return;
+        if (net_fetch(&nets[s], nets[s].url)) {
+            int nd = 0, nf = 0; for (int i = 0; i < nEnt; i++) { if (nEnts[i].dir) nd++; else if (net_is_media(nEnts[i].name, nets[s].video)) nf++; }
+            wchar_t m[300]; _snwprintf(m, 299, L"Connexion r\u00e9ussie.\n\n%d dossier(s) et %d fichier(s) %s \u00e0 la racine.", nd, nf, nets[s].video ? L"vid\u00e9o" : L"audio"); m[299] = 0;
+            MessageBoxW(hNet, m, L"R\u00e9seaux", MB_ICONINFORMATION); netListed[0] = 0; netmgr_fill();
+        }
+    }
+}
+static LRESULT CALLBACK NetProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_DRAWITEM: draw_btn((DRAWITEMSTRUCT *)lp, 0); return TRUE;
+    case WM_NOTIFY: { NMHDR *nh = (NMHDR *)lp; if (nh->hwndFrom == hNetLv && nh->code == NM_DBLCLK) netmgr_do(403); return 0; }
+    case WM_COMMAND: if (LOWORD(wp) >= 401 && LOWORD(wp) <= 405) netmgr_do(LOWORD(wp)); else if (LOWORD(wp) == IDCANCEL) netDone = 1; return 0;
+    case WM_CLOSE: netDone = 1; return 0;
+    }
+    return DefWindowProc(h, m, wp, lp);
+}
+static void net_manager(void) {
+    static int reg = 0;
+    if (!reg) {
+        if (!brDlg) { brDlg = CreateSolidBrush(C_BAR); brEdit = CreateSolidBrush(C_BG); }
+        WNDCLASSW wc; memset(&wc, 0, sizeof wc); wc.lpfnWndProc = NetProc; wc.hInstance = hInst; wc.lpszClassName = L"LavNet";
+        wc.hbrBackground = brDlg; wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1)); RegisterClassW(&wc); reg = 1;
+    }
+    HWND par = hMgr ? hMgr : hMain; netDone = 0; net_load();
+    hNet = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LavNet", L"Dossiers & r\u00e9seaux (local, partage Windows, FTP, WebDAV)", WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, 0, 0, 300, 200, par, NULL, hInst, NULL);
+    int cw = S(900), ch = S(360); RECT wr, cr; GetWindowRect(hNet, &wr); GetClientRect(hNet, &cr);
+    int ow = (wr.right - wr.left) - cr.right + cw, oh = (wr.bottom - wr.top) - cr.bottom + ch; RECT mr; GetWindowRect(par, &mr);
+    SetWindowPos(hNet, NULL, mr.left + ((mr.right - mr.left) - ow) / 2, mr.top + ((mr.bottom - mr.top) - oh) / 2, ow, oh, SWP_NOZORDER);
+    BOOL dark = TRUE; HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) { HRESULT (WINAPI *f)(HWND, DWORD, LPCVOID, DWORD) = (void *)GetProcAddress(dwm, "DwmSetWindowAttribute"); if (f) { f(hNet, 20, &dark, sizeof dark); f(hNet, 19, &dark, sizeof dark); } }
+    hNetLv = CreateWindowExW(0, WC_LISTVIEWW, NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, S(12), S(12), S(700), ch - S(24), hNet, (HMENU)200, hInst, NULL);
+    SendMessage(hNetLv, WM_SETFONT, (WPARAM)fUI, 1);
+    ListView_SetExtendedListViewStyle(hNetLv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    ListView_SetBkColor(hNetLv, C_BG); ListView_SetTextBkColor(hNetLv, C_BG); ListView_SetTextColor(hNetLv, C_FG);
+    HMODULE ux = LoadLibraryW(L"uxtheme.dll");
+    if (ux) { HRESULT (WINAPI *st)(HWND, LPCWSTR, LPCWSTR) = (void *)GetProcAddress(ux, "SetWindowTheme"); if (st) { st(hNetLv, L"DarkMode_Explorer", NULL); st(ListView_GetHeader(hNetLv), L"DarkMode_ItemsView", NULL); } }
+    const wchar_t *cols[5] = { L"Nom", L"Contenu", L"Type", L"Adresse", L"Utilisateur" }; int cwid[5] = { S(130), S(60), S(100), S(290), S(100) };
+    for (int i = 0; i < 5; i++) { LVCOLUMN c; memset(&c, 0, sizeof c); c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (LPWSTR)cols[i]; c.cx = cwid[i]; ListView_InsertColumn(hNetLv, i, &c); }
+    const wchar_t *lab[5] = { L"Ajouter un dossier local\u2026", L"Ajouter un r\u00e9seau\u2026", L"Modifier\u2026", L"Supprimer", L"Tester la connexion" };
+    int y = S(12);
+    for (int i = 0; i < 5; i++) { CreateWindowExW(0, L"BUTTON", lab[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(726), y, S(160), S(30), hNet, (HMENU)(INT_PTR)(401 + i), hInst, NULL); y += S(30) + S(i == 1 || i == 3 ? 18 : 6); }
+    CreateWindowExW(0, L"BUTTON", L"Fermer", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(726), ch - S(12) - S(30), S(160), S(30), hNet, (HMENU)IDCANCEL, hInst, NULL);
+    CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 0, 0, 0, 0, hNet, NULL, hInst, NULL);
+    netmgr_fill();
+    EnableWindow(par, FALSE); ShowWindow(hNet, SW_SHOW); SetForegroundWindow(hNet); SetFocus(hNetLv);
+    MSG msg;
+    while (!netDone) { int r = GetMessage(&msg, NULL, 0, 0); if (r <= 0) { if (r == 0) PostQuitMessage((int)msg.wParam); break; } if (!IsDialogMessage(hNet, &msg)) { TranslateMessage(&msg); DispatchMessage(&msg); } }
+    EnableWindow(par, TRUE); DestroyWindow(hNet); hNet = NULL; SetForegroundWindow(par);
+    if (netSrc >= nNets) netSrc = -1;
+}
+
+
 /* bouton IPTV : listes IPTV, puis chaines musicales (par leur nom) */
 static int musIdx[1000];
 static void iptv_menu(void) {
@@ -987,9 +1501,15 @@ static void iptv_menu(void) {
     }
     if (!total && !nMus) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Aucune liste IPTV");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    { net_load(); wchar_t t[80]; _snwprintf(t, 79, L"R\u00e9seaux  (%d)", nNets); t[79] = 0; AppendMenuW(m, MF_STRING | (NETMODE() ? MF_CHECKED : 0), 8500, t); }
     AppendMenuW(m, MF_STRING, 8999, L"Gérer les listes…");
     int c = run_menu(m, rIptv);
     if (c == 8999) { manage_window(); return; }
+    if (c == 8500) {
+        wcscpy(selList, L"@RESEAUX"); selLang[0] = 0; selCat[0] = 0; save_sel(); inval();
+        if (nNets) net_src_menu(); else if (MessageBoxW(hMain, L"Aucune source r\u00e9seau n'est d\u00e9finie.\n\nOuvrir la gestion des dossiers & r\u00e9seaux ?", L"R\u00e9seaux", MB_YESNO | MB_ICONQUESTION) == IDYES) net_manager();
+        return;
+    }
     if (c >= 10000 && c < 11000) { int i = musIdx[c - 10000]; if (i >= 0 && i < nChans) { play_channel(i); inval(); } return; }
     if (c == 8000 || (c >= 8100 && c < 8100 + nFiles)) {
         if (c == 8000) selList[0] = 0; else wcscpy(selList, fileNames[c - 8100]);
@@ -1445,6 +1965,7 @@ static LRESULT CALLBACK MgrProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         case M_EXP: act_export(); break;
         case M_IMPZ: act_import_zip(); mgr_fill(); mgr_buttons(); break;
         case M_DIR: ShellExecuteW(NULL, L"open", iptvDir, NULL, NULL, SW_SHOWNORMAL); break;
+        case 311: net_manager(); break;
         case IDCANCEL: mgrDone = 1; break;
         }
         return 0;
@@ -1466,7 +1987,7 @@ static void manage_window(void) {
     mgrDone = 0;
     hMgr = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LavMgr", L"Gestion des listes IPTV", WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
                            0, 0, 300, 200, hMain, NULL, hInst, NULL);
-    int cw = S(860), ch = S(460);
+    int cw = S(860), ch = S(500);
     RECT wr, cr; GetWindowRect(hMgr, &wr); GetClientRect(hMgr, &cr);
     int ow = (wr.right - wr.left) - cr.right + cw, oh = (wr.bottom - wr.top) - cr.bottom + ch;
     RECT mr; GetWindowRect(hMain, &mr);
@@ -1498,6 +2019,7 @@ static void manage_window(void) {
         mgrBtn[i] = CreateWindowExW(0, L"BUTTON", lab[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(686), y, S(160), S(30), hMgr, (HMENU)(INT_PTR)(301 + i), hInst, NULL);
         y += S(30) + S((i == 2 || i == 6) ? 18 : 6);
     }
+    CreateWindowExW(0, L"BUTTON", L"Dossiers & r\u00e9seaux\u2026", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(686), y + S(12), S(160), S(30), hMgr, (HMENU)311, hInst, NULL);
     CreateWindowExW(0, L"BUTTON", L"Fermer", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(686), ch - S(12) - S(30), S(160), S(30), hMgr, (HMENU)IDCANCEL, hInst, NULL);
 
     mgr_fill(); mgr_buttons();
@@ -1516,7 +2038,7 @@ static void manage_window(void) {
     SetForegroundWindow(hMain);
     /* la selection langue / categorie doit rester valide apres les modifications */
     load_channels();
-    { int ok = !selList[0]; for (int f = 0; f < nFiles; f++) if (!_wcsicmp(fileNames[f], selList)) ok = 1; if (!ok) { selList[0] = 0; selLang[0] = 0; selCat[0] = 0; } }
+    { int ok = !selList[0] || NETMODE(); for (int f = 0; f < nFiles; f++) if (!_wcsicmp(fileNames[f], selList)) ok = 1; if (!ok) { selList[0] = 0; selLang[0] = 0; selCat[0] = 0; } }
     build_cats();
     { int ok = !selLang[0]; for (int k = 0; k < nLangs; k++) if (!wcscmp(langs[k], selLang)) ok = 1; if (!ok) { selLang[0] = 0; selCat[0] = 0; } }
     build_cats();
@@ -1526,7 +2048,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.22"
+#define LAV_VERSION L"1.23"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
@@ -3503,9 +4025,9 @@ static LRESULT CALLBACK PanelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         case H_CAM: capture_open(); break;
         case H_IPTV: iptv_menu(); break;
         case H_IPTVCFG: manage_window(); break;
-        case H_LANG: lang_menu(); break;
-        case H_CAT: cat_menu(); break;
-        case H_CHAN: chan_menu(); break;
+        case H_LANG: if (NETMODE()) net_src_menu(); else lang_menu(); break;
+        case H_CAT: if (NETMODE()) net_browse(); else cat_menu(); break;
+        case H_CHAN: if (NETMODE()) net_media_menu(); else chan_menu(); break;
         }
         return 0; }
     case WM_LBUTTONUP:
@@ -3685,7 +4207,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cl, int sw) {
     wc.style = CS_DBLCLKS; wc.lpfnWndProc = VizProc; wc.lpszClassName = L"LavViz"; RegisterClassW(&wc); wc.style = 0;
 
     { INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_LISTVIEW_CLASSES | ICC_WIN95_CLASSES }; InitCommonControlsEx(&icc); }
-    iptv_init_dir(); load_sel();
+    iptv_init_dir(); load_sel(); net_load();
     hMain = CreateWindowExW(WS_EX_ACCEPTFILES, L"LavMain", L"Lecteur A/V", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                             CW_USEDEFAULT, CW_USEDEFAULT, 1100, 700, NULL, NULL, hi, NULL);
     typedef UINT (WINAPI *PGD)(HWND);
