@@ -151,13 +151,14 @@ static void refresh_tracks(void) {
     if (!tprop(0, "id", b, sizeof b) && 0) {}
     char *cs = p_get_property_string(mpv, "track-list/count");
     int cnt = cs ? atoi(cs) : 0; if (cs) p_free(cs);
-    lastCount = cnt; int realVideo = 0;
+    lastCount = cnt; int realVideo = 0, hasArt = 0;
     for (int i = 0; i < cnt; i++) {
         char type[16], id[16], lang[64], title[256], codec[32], ch[16], selc[8];
         tprop(i, "type", type, sizeof type);
         int isA = !strcmp(type, "audio"), isS = !strcmp(type, "sub");
         if (!strcmp(type, "video")) {
             char al[8], sc[8]; tprop(i, "albumart", al, sizeof al); tprop(i, "selected", sc, sizeof sc);
+            if (!strcmp(al, "yes")) hasArt = 1;                             /* jaquette integree au fichier audio */
             if (strcmp(al, "yes")) {
                 realVideo = 1;
                 if (!vidLabel[0] && (!strcmp(sc, "yes") || 1)) {                /* piste video : codec, taille, images/s, debit */
@@ -199,7 +200,7 @@ static void refresh_tracks(void) {
         if (isA && nAud < 64) aud[nAud++] = t;
         if (isS && nSub < 64) sub[nSub++] = t;
     }
-    viz_update(realVideo);
+    viz_update(realVideo || hasArt);                                  /* jaquette presente : on l'affiche a la place de l'animation */
     inval();
 }
 
@@ -2539,7 +2540,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.32"
+#define LAV_VERSION L"1.33"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
@@ -4724,6 +4725,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cl, int sw) {
     p_set_option_string(mpv, "wid", wid);
     p_set_option_string(mpv, "idle", "yes");
     p_set_option_string(mpv, "vo", "gpu");
+    p_set_option_string(mpv, "audio-display", "embedded-first");   /* affiche la jaquette integree si elle existe */
     p_set_option_string(mpv, "profile", "gpu-hq");      /* meilleure qualité de mise à l'échelle */
     p_set_option_string(mpv, "hwdec", "auto-safe");
     p_set_option_string(mpv, "keepaspect", "yes");      /* aucune déformation de l'image */
