@@ -1777,7 +1777,7 @@ static int net_edit(NetSrc *n, const wchar_t *startUrl, int isNew, int mega) {  
     dlgOwner = hMgr; dlgShowMusic = 1; dlgMusic = !t.video; dlgChkLbl = L"Contenu audio (musique)  —  décoché : vidéo";
     wcscpy(dlgPreName, t.name); wcsncpy(dlgPreUrl, startUrl ? startUrl : t.url, 1099);
     int ok = ask_entry(isNew ? (mega ? L"Ajouter un lien MEGA" : L"Ajouter une source") : L"Modifier la source", L"Nom de la source",
-                       mega ? L"Lien MEGA :  https://mega.nz/folder/…#clé  ou  /file/…#clé  (ou lien #P! protégé)" : L"Adresse :  dossier, \\\\serveur\\partage, ftp://hôte/dossier, https://hôte/webdav/", L"", L"Suivant");
+                       mega ? L"Lien MEGA :  https://mega.nz/folder/…#clé   (ou /file/…, ou #P!…)" : L"Adresse :  dossier, \\\\serveur\\partage, ftp://hôte/dossier, https://hôte/webdav/", L"", L"Suivant");
     dlgOwner = NULL; if (!ok) return 0;
     wcsncpy(t.name, dlgName, 95); t.name[95] = 0; wcsncpy(t.url, dlgUrl, 1099); t.url[1099] = 0; t.video = !dlgMusic;
     wchar_t *nm = trim(t.name); if (nm != t.name) memmove(t.name, nm, (wcslen(nm) + 1) * sizeof(wchar_t));
