@@ -1130,25 +1130,36 @@ static MNode *mg_add(MTree *t) {
     MNode *n = &t->n[t->cnt++]; memset(n, 0, sizeof *n); return n;
 }
 /* "f" : liste plate des noeuds d'un dossier partage. Retourne 1 si la cle du dossier a bien decrypte la racine. */
+static int mgDiagTot, mgDiagK, mgDiagOk;                              /* diagnostic : noeuds recus / cles lues / noms dechiffres */
 static int mg_parse_f(const char *json, const BYTE *master16, MTree *t) {
-    const char *p = strstr(json, "\"f\""); if (!p) return 0; p = strchr(p, '['); if (!p) return 0; p++; int rootOk = 0;
+    const char *p = strstr(json, "\"f\""); mgDiagTot = mgDiagK = mgDiagOk = 0; if (!p) return 0; p = strchr(p, '['); if (!p) return 0; p++; int rootOk = 0;
     while ((p = strchr(p, '{')) != NULL) {
         const char *e = strchr(p, '}'); if (!e) break;
         size_t ol = (size_t)(e - p) + 1; char *obj = (char *)malloc(ol + 1); if (!obj) break; memcpy(obj, p, ol); obj[ol] = 0; p = e + 1;
-        char h[32], par[32], ty[16], a[1500], k[400], sz[32];
+        char h[32], par[32], ty[16], a[1500], k[600], sz[32];
         mg_jget(obj, "h", h, sizeof h); mg_jget(obj, "p", par, sizeof par); mg_jget(obj, "t", ty, sizeof ty); mg_jget(obj, "a", a, sizeof a); mg_jget(obj, "k", k, sizeof k); mg_jget(obj, "s", sz, sizeof sz);
         int type = atoi(ty); free(obj);
         if (!h[0] || (type != 0 && type != 1)) continue;
-        const char *kp = strchr(k, ':'); if (!kp) continue; kp++;
-        BYTE enc[64], raw[64]; int el = mg_b64d(kp, enc, sizeof enc); if (el != 16 && el != 32) continue;
-        if (!mg_aes_ecb(master16, enc, raw, el, 0)) continue;
+        mgDiagTot++;
+        BYTE raw[64]; int el = 0, ok = 0, gotk = 0;
+        const char *seg = k;                                             /* k peut contenir plusieurs cles : "h1:cle1/h2:cle2" */
+        while (seg && *seg && !ok) {
+            const char *nx = strchr(seg, '/'); const char *kp = strchr(seg, ':'); if (kp && (!nx || kp < nx)) {
+                char kb[200]; int kl = 0; kp++; while (*kp && *kp != '/' && kl < 199) kb[kl++] = *kp++; kb[kl] = 0;
+                BYTE enc[64]; int n = mg_b64d(kb, enc, sizeof enc);
+                if ((n == 16 || n == 32) && mg_aes_ecb(master16, enc, raw, n, 0)) { gotk = 1; el = n; ok = mg_attr_name(raw, el, a, (char[300]){0}, 300); }
+            }
+            seg = nx ? nx + 1 : NULL;
+        }
+        if (!ok && !strcmp(h, t->root) && type == 1) { memcpy(raw, master16, 16); el = 16; gotk = 1; ok = mg_attr_name(raw, el, a, (char[300]){0}, 300); }   /* la racine : la cle du lien EST la cle du dossier */
+        if (gotk) mgDiagK++;
+        if (!gotk) continue;
         MNode *n = mg_add(t); if (!n) break;
         strncpy(n->h, h, 15); strncpy(n->p, par, 15); n->dir = type == 1; n->size = atoll(sz); memcpy(n->key, raw, (size_t)el); n->klen = el;
-        int ok = mg_attr_name(raw, el, a, n->name, sizeof n->name);
-        if (!ok) strcpy(n->name, "(nom illisible)");
+        if (ok) { mg_attr_name(raw, el, a, n->name, sizeof n->name); mgDiagOk++; } else strcpy(n->name, "(nom illisible)");
         if (!strcmp(h, t->root) && ok) rootOk = 1;
     }
-    return rootOk;
+    return rootOk || mgDiagOk > 0;
 }
 static MNode *mg_find(MTree *t, const char *h) { for (int i = 0; i < t->cnt; i++) if (!strcmp(t->n[i].h, h)) return &t->n[i]; return NULL; }
 static void mg_free(MTree *t) { free(t->n); memset(t, 0, sizeof *t); }
@@ -1386,7 +1397,7 @@ static const wchar_t *mg_errmsg(int c) {
     case -11: case -15: return L"Accès refusé par MEGA (clé de lien invalide ?).";
     case 29001: return L"Lien MEGA invalide ou incomplet (clé de déchiffrement manquante ?).";
     case 29002: return L"Impossible de joindre MEGA (réseau, proxy ou pare-feu).";
-    case 29003: return L"Le contenu MEGA n'a pas pu être déchiffré (clé de lien incorrecte).";
+    case 29003: { static wchar_t m29[300]; _snwprintf(m29, 299, L"Le contenu MEGA n'a pas pu être déchiffré (clé de lien incorrecte ?).\n[diag : %d éléments reçus, %d clés lues, %d noms lus]", mgDiagTot, mgDiagK, mgDiagOk); m29[299] = 0; return m29; }
     }
     return L"Erreur MEGA.";
 }
@@ -2501,7 +2512,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.26"
+#define LAV_VERSION L"1.27"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
