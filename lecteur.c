@@ -119,8 +119,9 @@ static void cmd(const char *a, const char *b, const char *c, const char *d) {
 }
 
 static int camPrev;                                    /* apercu camera en cours dans le lecteur (defini plus bas) */
+static int netPlActive;                                                /* lecture continue d'un dossier reseau en cours */
 static void load_file(const wchar_t *path) {
-    char u[2048]; w8(path, u, sizeof u); chanTitle[0] = 0; camPrev = 0;
+    char u[2048]; w8(path, u, sizeof u); chanTitle[0] = 0; camPrev = 0; netPlActive = 0;
     p_set_property_string(mpv, "demuxer-lavf-o", ""); p_set_property_string(mpv, "untimed", "no"); p_set_property_string(mpv, "cache", "auto");   /* remet a zero les reglages de l'apercu camera */
     cmd("loadfile", u, "replace", NULL);
     p_set_property_string(mpv, "pause", "no");
@@ -788,6 +789,8 @@ static HWND hDlg, hEdName, hEdUrl;
 static int dlgState;
 static wchar_t dlgName[256], dlgUrl[1100];
 static int dlgMusic, dlgShowMusic;
+static int dlgCreds, dlgEyeOn; static wchar_t dlgUser[128], dlgPass[128], dlgPreUser[128], dlgPrePass[128]; static const wchar_t *dlgPassLbl;
+static HWND hEdUser, hEdPass, hEdEye, hEdPwTarget;
 static HBRUSH brDlg, brEdit;
 
 static void draw_btn(const DRAWITEMSTRUCT *d, int accent) {
@@ -798,6 +801,15 @@ static void draw_btn(const DRAWITEMSTRUCT *d, int accent) {
     text(d->hDC, t, &r, dis ? C_DIM : (accent ? C_ACC : C_FG), fUI, DT_CENTER);
 }
 
+static void draw_eye(const DRAWITEMSTRUCT *d, int on) {            /* icone oeil : barre = mot de passe masque */
+    RECT r = d->rcItem; fill(d->hDC, &r, (d->itemState & ODS_SELECTED) ? C_TROU : C_HOT);
+    int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2; COLORREF col = on ? C_ACC : C_DIM;
+    HPEN pn = CreatePen(PS_SOLID, S(2), col), op = (HPEN)SelectObject(d->hDC, pn); HBRUSH ob = (HBRUSH)SelectObject(d->hDC, GetStockObject(NULL_BRUSH));
+    Ellipse(d->hDC, cx - S(10), cy - S(5), cx + S(10), cy + S(6));
+    SelectObject(d->hDC, ob); SetDCBrushColor(d->hDC, col); SelectObject(d->hDC, GetStockObject(DC_BRUSH)); Ellipse(d->hDC, cx - S(3), cy - S(3), cx + S(4), cy + S(4));
+    if (!on) { MoveToEx(d->hDC, cx - S(9), cy + S(8), NULL); LineTo(d->hDC, cx + S(10), cy - S(8)); }
+    SelectObject(d->hDC, op); DeleteObject(pn);
+}
 static void draw_check(const DRAWITEMSTRUCT *d, int on) {
     RECT r = d->rcItem; fill(d->hDC, &r, C_BAR);
     int by = (r.top + r.bottom) / 2, bx = r.left + S(2);
@@ -809,10 +821,11 @@ static LRESULT CALLBACK DlgProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_CTLCOLOREDIT: SetTextColor((HDC)wp, C_FG); SetBkColor((HDC)wp, C_BG); return (LRESULT)brEdit;
     case WM_CTLCOLORSTATIC: SetTextColor((HDC)wp, C_DIM); SetBkMode((HDC)wp, TRANSPARENT); return (LRESULT)brDlg;
-    case WM_DRAWITEM: if (((DRAWITEMSTRUCT *)lp)->CtlID == 90) draw_check((DRAWITEMSTRUCT *)lp, dlgMusic); else draw_btn((DRAWITEMSTRUCT *)lp, ((DRAWITEMSTRUCT *)lp)->CtlID == IDOK); return TRUE;
+    case WM_DRAWITEM: if (((DRAWITEMSTRUCT *)lp)->CtlID == 91) draw_eye((DRAWITEMSTRUCT *)lp, dlgEyeOn); else if (((DRAWITEMSTRUCT *)lp)->CtlID == 90) draw_check((DRAWITEMSTRUCT *)lp, dlgMusic); else draw_btn((DRAWITEMSTRUCT *)lp, ((DRAWITEMSTRUCT *)lp)->CtlID == IDOK); return TRUE;
     case WM_COMMAND:
         if (LOWORD(wp) == 90) { dlgMusic = !dlgMusic; InvalidateRect((HWND)lp, NULL, TRUE); }
-        else if (LOWORD(wp) == IDOK) { GetWindowTextW(hEdName, dlgName, 256); if (hEdUrl) GetWindowTextW(hEdUrl, dlgUrl, 1100); dlgState = 1; }
+        else if (LOWORD(wp) == 91) { dlgEyeOn = !dlgEyeOn; if (hEdPwTarget) { SendMessage(hEdPwTarget, EM_SETPASSWORDCHAR, dlgEyeOn ? 0 : 0x25CF, 0); InvalidateRect(hEdPwTarget, NULL, TRUE); } InvalidateRect((HWND)lp, NULL, TRUE); if (hEdPwTarget) SetFocus(hEdPwTarget); }
+        else if (LOWORD(wp) == IDOK) { GetWindowTextW(hEdName, dlgName, 256); if (hEdUrl) GetWindowTextW(hEdUrl, dlgUrl, 1100); if (hEdUser) GetWindowTextW(hEdUser, dlgUser, 128); if (hEdPass) GetWindowTextW(hEdPass, dlgPass, 128); dlgState = 1; }
         else if (LOWORD(wp) == IDCANCEL) dlgState = 2;
         return 0;
     case WM_CLOSE: dlgState = 2; return 0;
@@ -833,7 +846,8 @@ static int ask_entry(const wchar_t *ttl, const wchar_t *l1, const wchar_t *l2, c
     dlgState = 0; dlgName[0] = dlgUrl[0] = 0;
     hDlg = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LavDlg", ttl ? ttl : L"Ajouter une chaîne IPTV", WS_POPUP | WS_CAPTION | WS_SYSMENU,
                            0, 0, 300, 200, oh_, NULL, hInst, NULL);
-    int cw = S(520), ch = S(212);
+    int extra = dlgCreds ? S(72) : 0;
+    int cw = S(520), ch = S(212) + extra;
     RECT wr, cr; GetWindowRect(hDlg, &wr); GetClientRect(hDlg, &cr);
     int ow = (wr.right - wr.left) - cr.right + cw, oh = (wr.bottom - wr.top) - cr.bottom + ch;
     RECT mr; GetWindowRect(oh_, &mr);
@@ -853,8 +867,26 @@ static int ask_entry(const wchar_t *ttl, const wchar_t *l1, const wchar_t *l2, c
     else {
     c = CreateWindowExW(0, L"STATIC", hint ? hint : L"", WS_CHILD | WS_VISIBLE, S(16), S(132), S(488), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fSmall, 1);
     }
-    c = CreateWindowExW(0, L"BUTTON", okt, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(298), S(166), S(100), S(30), hDlg, (HMENU)IDOK, hInst, NULL);
-    c = CreateWindowExW(0, L"BUTTON", L"Annuler", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(404), S(166), S(100), S(30), hDlg, (HMENU)IDCANCEL, hInst, NULL);
+    hEdUser = hEdPass = hEdPwTarget = NULL; dlgEyeOn = 0; dlgUser[0] = dlgPass[0] = 0;
+    if (dlgCreds) {                                                   /* identifiants dans la meme fenetre : utilisateur + mot de passe + oeil */
+        int y0 = S(158); int pwx = dlgCreds == 2 ? S(16) : S(258), pww = dlgCreds == 2 ? S(452) : S(212);
+        if (dlgCreds == 1) {
+            c = CreateWindowExW(0, L"STATIC", L"Utilisateur  (facultatif)", WS_CHILD | WS_VISIBLE, S(16), y0, S(236), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
+            hEdUser = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL, S(16), y0 + S(22), S(230), S(26), hDlg, NULL, hInst, NULL); SendMessage(hEdUser, WM_SETFONT, (WPARAM)fUI, 1);
+        }
+        c = CreateWindowExW(0, L"STATIC", dlgPassLbl ? dlgPassLbl : L"Mot de passe  (facultatif)", WS_CHILD | WS_VISIBLE, pwx, y0, S(250), S(18), hDlg, NULL, hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
+        hEdPass = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD, pwx, y0 + S(22), pww, S(26), hDlg, NULL, hInst, NULL); SendMessage(hEdPass, WM_SETFONT, (WPARAM)fUI, 1);
+        hEdEye = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(474), y0 + S(22), S(30), S(26), hDlg, (HMENU)91, hInst, NULL);
+        hEdPwTarget = hEdPass; SetWindowTextW(hEdUser ? hEdUser : hEdPass, hEdUser ? dlgPreUser : dlgPrePass); if (hEdUser) SetWindowTextW(hEdPass, dlgPrePass);
+    } else if (dlgPwd == 1 && hEdUrl) {                               /* invites d'authentification : oeil a cote du champ mot de passe */
+        MoveWindow(hEdUrl, S(16), S(94), S(454), S(26), TRUE); hEdPwTarget = hEdUrl;
+        hEdEye = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(474), S(94), S(30), S(26), hDlg, (HMENU)91, hInst, NULL);
+    } else if (dlgPwd == 2) {
+        MoveWindow(hEdName, S(16), S(34), S(454), S(26), TRUE); hEdPwTarget = hEdName;
+        hEdEye = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(474), S(34), S(30), S(26), hDlg, (HMENU)91, hInst, NULL);
+    }
+    c = CreateWindowExW(0, L"BUTTON", okt, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(298), S(166) + extra, S(100), S(30), hDlg, (HMENU)IDOK, hInst, NULL);
+    c = CreateWindowExW(0, L"BUTTON", L"Annuler", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(404), S(166) + extra, S(100), S(30), hDlg, (HMENU)IDCANCEL, hInst, NULL);
     SendMessage(hDlg, DM_SETDEFID, IDOK, 0);
     if (dlgPreName[0]) SetWindowTextW(hEdName, dlgPreName);
     if (dlgPreUrl[0] && hEdUrl) SetWindowTextW(hEdUrl, dlgPreUrl);
@@ -869,7 +901,7 @@ static int ask_entry(const wchar_t *ttl, const wchar_t *l1, const wchar_t *l2, c
     }
     EnableWindow(oh_, TRUE); DestroyWindow(hDlg); hDlg = NULL; menuOpen = prevMenu;
     SetForegroundWindow(oh_);
-    dlgPreName[0] = dlgPreUrl[0] = 0; dlgNameRO = 0; dlgShowMusic = 0; dlgPwd = 0; dlgChkLbl = NULL;
+    SecureZeroMemory(dlgPrePass, sizeof dlgPrePass); dlgPreName[0] = dlgPreUrl[0] = dlgPreUser[0] = 0; dlgNameRO = 0; dlgShowMusic = 0; dlgPwd = 0; dlgChkLbl = NULL; dlgCreds = 0; dlgPassLbl = NULL; hEdUser = hEdPass = hEdPwTarget = NULL;
     return dlgState == 1;
 }
 
@@ -1692,22 +1724,43 @@ static void net_add_grouped(HMENU m, int wantDir, int baseId, const wchar_t *pre
         else DestroyMenu(sm);
     }
 }
-static void net_play(int idx) {
-    NetSrc *s = &nets[netSrc]; wchar_t tgt[2600], nm[300];
-    if (net_kind(netLoc) == 3) {
-        MNode *mn = megaT.ok ? mg_find(&megaT, nEnts[idx].h) : NULL;
-        if (!mn || !mg_register(mn, tgt, 2600)) { MessageBoxW(net_owner(), L"Impossible de pr\u00e9parer la lecture MEGA.", L"MEGA", MB_ICONERROR); return; }
-    } else if (net_kind(netLoc) == 0) _snwprintf(tgt, 2599, L"%s%s", netLoc, nEnts[idx].name);
+/* ----- lecture d'un media + enchainement automatique sur les fichiers suivants du dossier ----- */
+static NEnt *netPl; static int nPl, plIdx, plSrc = -1; static wchar_t plLoc[1100]; static DWORD netPlGrace;
+static int net_play_entry(NetSrc *s, const wchar_t *loc, const NEnt *e) {
+    wchar_t tgt[2600], nm[300];
+    if (net_kind(loc) == 3) {
+        MNode *mn = megaT.ok ? mg_find(&megaT, e->h) : NULL;
+        if (!mn || !mg_register(mn, tgt, 2600)) { MessageBoxW(net_owner(), L"Impossible de pr\u00e9parer la lecture MEGA.", L"MEGA", MB_ICONERROR); return 0; }
+    } else if (net_kind(loc) == 0) _snwprintf(tgt, 2599, L"%s%s", loc, e->name);
     else {
-        wchar_t host[260], path[1110], eu[400] = L"", ep[400] = L"", cred[820] = L"", fn[800]; int sc, port; if (!net_crack(netLoc, host, path, &sc, &port)) return;
+        wchar_t host[260], path[1110], eu[400] = L"", ep[400] = L"", cred[820] = L"", fn[800]; int sc, port; if (!net_crack(loc, host, path, &sc, &port)) return 0;
         if (s->user[0]) { pct_enc(s->user, eu, 400); if (s->pass[0]) { pct_enc(s->pass, ep, 400); _snwprintf(cred, 819, L"%s:%s@", eu, ep); } else _snwprintf(cred, 819, L"%s@", eu); cred[819] = 0; }
-        pct_enc(nEnts[idx].name, fn, 800);
+        pct_enc(e->name, fn, 800);
         wchar_t pt[40] = L""; if (port) _snwprintf(pt, 39, L":%d", port);
         _snwprintf(tgt, 2599, L"%s://%s%s%s%s%s", sc == INTERNET_SCHEME_FTP ? L"ftp" : sc == INTERNET_SCHEME_HTTPS ? L"https" : L"http", cred, host, pt, path, fn);
     }
     tgt[2599] = 0; load_file(tgt);
-    wcsncpy(nm, nEnts[idx].name, 299); nm[299] = 0; wchar_t *d = wcsrchr(nm, L'.'); if (d && d != nm) *d = 0;
-    wcsncpy(chanTitle, nm, 255); chanTitle[255] = 0; inval();
+    wcsncpy(nm, e->name, 299); nm[299] = 0; wchar_t *d = wcsrchr(nm, L'.'); if (d && d != nm) *d = 0;
+    wcsncpy(chanTitle, nm, 255); chanTitle[255] = 0; netPlActive = 1; netPlGrace = GetTickCount() + 2500; inval(); return 1;
+}
+static void net_play(int idx) {                                        /* idx : entree du dossier courant ; la liste des medias du dossier devient la liste de lecture */
+    NetSrc *s = &nets[netSrc]; int cnt = 0, pos = 0;
+    for (int i = 0; i < nEnt; i++) if (!nEnts[i].dir && net_is_media(nEnts[i].name, s->video)) cnt++;
+    free(netPl); netPl = (NEnt *)malloc((size_t)(cnt ? cnt : 1) * sizeof(NEnt)); nPl = 0;
+    if (netPl) for (int i = 0; i < nEnt; i++) if (!nEnts[i].dir && net_is_media(nEnts[i].name, s->video)) { if (i == idx) pos = nPl; netPl[nPl++] = nEnts[i]; }
+    plIdx = pos; plSrc = netSrc; wcscpy(plLoc, netLoc);
+    if (!net_play_entry(s, netLoc, &nEnts[idx])) { nPl = 0; plSrc = -1; }
+}
+static void net_play_next(void) {
+    if (plSrc < 0 || plSrc >= nNets || plIdx + 1 >= nPl) { netPlActive = 0; return; }
+    NetSrc *s = &nets[plSrc];
+    if (net_kind(s->url) == 3) { DWORD err = 0; if (mega_tree_load(s->url, s->pass, &err) != 1) { netPlActive = 0; return; } }
+    plIdx++; if (!net_play_entry(s, plLoc, &netPl[plIdx])) netPlActive = 0;
+}
+static void net_auto_check(void) {                                     /* appelee par le timer : fin de fichier -> fichier suivant du dossier */
+    if (!netPlActive || GetTickCount() < netPlGrace) return;
+    char *v = p_get_property_string(mpv, "eof-reached"); int eof = v && !strcmp(v, "yes"); if (v) p_free(v);
+    if (eof) net_play_next();
 }
 static void net_media_menu(void) {
     if (netSrc < 0 || netSrc >= nNets) { net_src_menu(); return; }
@@ -1772,24 +1825,24 @@ static int netmgr_sel(int g) {
     int s = ListView_GetNextItem(hNetLv[g], -1, LVNI_SELECTED); if (s < 0) return -1;
     LVITEM it; memset(&it, 0, sizeof it); it.mask = LVIF_PARAM; it.iItem = s; ListView_GetItem(hNetLv[g], &it); return (int)it.lParam;
 }
-static int net_edit(NetSrc *n, const wchar_t *startUrl, int isNew, int mega) {   /* nom + adresse + audio/video, puis identifiants si distant */
+static int net_edit(NetSrc *n, const wchar_t *startUrl, int isNew, int mega) {   /* nom + adresse + audio/video + identifiants (avec oeil) dans la meme fenetre */
     NetSrc t = *n;
-    dlgOwner = hMgr; dlgShowMusic = 1; dlgMusic = !t.video; dlgChkLbl = L"Contenu audio (musique)  —  décoché : vidéo";
+    dlgOwner = hMgr; dlgShowMusic = 1; dlgMusic = !t.video; dlgChkLbl = L"Contenu audio (musique)  \u2014  d\u00e9coch\u00e9 : vid\u00e9o";
+    dlgCreds = mega ? 2 : 1; wcscpy(dlgPreUser, t.user); wcscpy(dlgPrePass, t.pass); if (mega) dlgPassLbl = L"Mot de passe du lien  (seulement si le lien est prot\u00e9g\u00e9 : #P!\u2026)";
     wcscpy(dlgPreName, t.name); wcsncpy(dlgPreUrl, startUrl ? startUrl : t.url, 1099);
     int ok = ask_entry(isNew ? (mega ? L"Ajouter un lien MEGA" : L"Ajouter une source") : L"Modifier la source", L"Nom de la source",
-                       mega ? L"Lien MEGA :  https://mega.nz/folder/…#clé   (ou /file/…, ou #P!…)" : L"Adresse :  dossier, \\\\serveur\\partage, ftp://hôte/dossier, https://hôte/webdav/", L"", L"Suivant");
-    dlgOwner = NULL; if (!ok) return 0;
+                       mega ? L"Lien MEGA :  https://mega.nz/folder/\u2026#cl\u00e9   (ou /file/\u2026, ou #P!\u2026)" : L"Adresse :  dossier, \\\\serveur\\partage, ftp://h\u00f4te/dossier, https://h\u00f4te/webdav/", L"", L"Enregistrer");
+    dlgOwner = NULL; if (!ok) { SecureZeroMemory(dlgPass, sizeof dlgPass); return 0; }
     wcsncpy(t.name, dlgName, 95); t.name[95] = 0; wcsncpy(t.url, dlgUrl, 1099); t.url[1099] = 0; t.video = !dlgMusic;
+    wcsncpy(t.user, trim(dlgUser), 127); t.user[127] = 0; wcsncpy(t.pass, dlgPass, 127); t.pass[127] = 0; SecureZeroMemory(dlgPass, sizeof dlgPass);
     wchar_t *nm = trim(t.name); if (nm != t.name) memmove(t.name, nm, (wcslen(nm) + 1) * sizeof(wchar_t));
-    net_norm(&t);
-    if (!t.name[0] || !t.url[0]) { MessageBoxW(hMgr, L"Le nom et l'adresse sont obligatoires.", L"Réseaux", MB_ICONINFORMATION); return 0; }
+    { wchar_t eu[128], ep[128]; wcscpy(eu, t.user); wcscpy(ep, t.pass); net_norm(&t); if (t.user[0] == 0 && eu[0]) wcscpy(t.user, eu); if (t.pass[0] == 0 && ep[0]) wcscpy(t.pass, ep); }   /* net_norm peut extraire user:pass de l'URL ; sinon on garde les champs saisis */
+    if (!t.name[0] || !t.url[0]) { MessageBoxW(hMgr, L"Le nom et l'adresse sont obligatoires.", L"R\u00e9seaux", MB_ICONINFORMATION); return 0; }
     if (net_kind(t.url) == 3) {
         t.user[0] = 0; char u8[1200]; MLink L; w8(t.url, u8, sizeof u8);
-        if (!mg_parse_link(u8, &L)) { MessageBoxW(hMgr, L"Lien MEGA invalide ou incomplet : il doit contenir la clé de déchiffrement (après le #).", L"MEGA", MB_ICONINFORMATION); return 0; }
+        if (!mg_parse_link(u8, &L)) { MessageBoxW(hMgr, L"Lien MEGA invalide ou incomplet : il doit contenir la cl\u00e9 de d\u00e9chiffrement (apr\u00e8s le #).", L"MEGA", MB_ICONINFORMATION); return 0; }
         if (!L.needPass) t.pass[0] = 0; else if (!t.pass[0]) mega_ask_pass(&t);
-    } else if (net_kind(t.url) || net_is_unc(t.url)) {
-        dlg_pwd_ask(L"Authentification (facultative)", L"Utilisateur  (vide : anonyme / session Windows actuelle)", &t, 1);
-    } else { t.user[0] = 0; t.pass[0] = 0; }
+    } else if (!(net_kind(t.url) || net_is_unc(t.url))) { t.user[0] = 0; t.pass[0] = 0; }
     *n = t; return 1;
 }
 static void netmgr_do(int g, int k) {                                  /* k : 0 ajouter dossier/reseau, 1 ajouter MEGA, 2 modifier, 3 supprimer, 4 tester */
@@ -2441,7 +2494,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.24"
+#define LAV_VERSION L"1.25"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
@@ -4504,7 +4557,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: ((MINMAXINFO *)lp)->ptMinTrackSize.x = S(980); ((MINMAXINFO *)lp)->ptMinTrackSize.y = S(380); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_KEYDOWN: key(wp); return 0;
-    case WM_TIMER: poll(); return 0;
+    case WM_TIMER: poll(); net_auto_check(); return 0;
     case WM_LAV_LOADED: {
         playing = 1; refresh_tracks(); do_layout(); InvalidateRect(hVideo, NULL, TRUE);
         if (chanTitle[0]) { wchar_t o[600]; _snwprintf(o, 599, L"%s \u2014 IPTV \u2014 Lecteur A/V", chanTitle); o[599] = 0; SetWindowTextW(h, o); return 0; }
