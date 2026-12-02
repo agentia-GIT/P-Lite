@@ -2309,8 +2309,24 @@ static int safe_file_name(const wchar_t *n) { return n[0] && !wcspbrk(n, L"\\/:*
 /* dossier "archive" (a cote de l'exe) : un zip horodate de la liste IPTV a chaque fermeture de la fenetre de gestion */
 static void archive_dir(wchar_t *d) { GetModuleFileNameW(NULL, d, MAX_PATH); wchar_t *p = wcsrchr(d, L'\\'); if (p) *p = 0; wcscat(d, L"\\archive"); }
 /* zippe les playlists (.m3u/.m3u8) + sources.txt du dossier iptv. Retour : nombre de fichiers, 0 = rien, -1 = echec tar */
+static int expNets;
+#define NETEXP L"reseaux_export.txt"
+/* liste des sources Dossiers / Reseaux (audio + video) : sans mots de passe (chiffres DPAPI, non transferables, et a ne pas diffuser) */
+static int net_export_file(const wchar_t *path) {
+    net_load(); if (!nNets) return 0;
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD w; WriteFile(h, "#LAVNET1\r\n", 10, &w, NULL);
+    for (int i = 0; i < nNets; i++) {
+        char n[300], u[3300], us[400], line[4200]; w8(nets[i].name, n, sizeof n); w8(nets[i].url, u, sizeof u); w8(nets[i].user, us, sizeof us);
+        for (char *c = n; *c; c++) if (*c == '\t' || *c == '\r' || *c == '\n') *c = ' ';
+        int l = snprintf(line, sizeof line, "%s\t%c\t%s\t%s\t\t%d\t%d\r\n", n, nets[i].video ? 'V' : 'A', u, us, nets[i].insecure, nets[i].grp); WriteFile(h, line, l, &w, NULL);
+    }
+    CloseHandle(h); return nNets;
+}
 static int export_zip(const wchar_t *out) {
-    wchar_t args[8000], pat[MAX_PATH]; int n = 0;
+    wchar_t args[8000], pat[MAX_PATH], netf[MAX_PATH], tmpd[MAX_PATH]; int n = 0, nn = 0;
+    GetTempPathW(MAX_PATH, tmpd); { size_t tl = wcslen(tmpd); if (tl && tmpd[tl - 1] == L'\\') tmpd[tl - 1] = 0; }   /* pas de "\" final avant le guillemet */
+    _snwprintf(netf, MAX_PATH - 1, L"%s\\%s", tmpd, NETEXP); netf[MAX_PATH - 1] = 0;
     _snwprintf(args, 7999, L"-a -c -f \"%s\" -C \"%s\"", out, iptvDir); args[7999] = 0;
     _snwprintf(pat, MAX_PATH - 1, L"%s\\*", iptvDir); pat[MAX_PATH - 1] = 0;
     WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd);
@@ -2323,11 +2339,14 @@ static int export_zip(const wchar_t *out) {
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
-    if (!n) return 0;
+    nn = net_export_file(netf);
+    if (nn) { size_t l = wcslen(args); _snwprintf(args + l, 7999 - l, L" -C \"%s\" \"%s\"", tmpd, NETEXP); args[7999] = 0; }
+    if (!n && !nn) return 0;
     DeleteFileW(out);
     HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT)); int ec = run_tar(args); SetCursor(old);
+    if (nn) DeleteFileW(netf);
     if (ec != 0) { DeleteFileW(out); return -1; }
-    return n;
+    expNets = nn; return n + nn;
 }
 static void archive_auto(void) {                                           /* iptv_AAAAMMJJ_HHMMSS.zip dans archive\ */
     wchar_t dir[MAX_PATH], out[MAX_PATH]; archive_dir(dir); CreateDirectoryW(dir, NULL);
@@ -2342,12 +2361,12 @@ static void act_export(void) {
     o.lpstrFilter = L"Archive ZIP\0*.zip\0"; o.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_EXPLORER;
     if (!GetSaveFileNameW(&o)) return;
     int n = export_zip(out);
-    if (n == 0) MessageBoxW(hMgr, L"Rien à exporter : le dossier iptv est vide.", L"IPTV", MB_ICONINFORMATION);
-    else if (n > 0) { wchar_t m[200]; _snwprintf(m, 199, L"Liste exportée : %d fichier(s).", n); m[199] = 0; MessageBoxW(hMgr, m, L"IPTV", MB_ICONINFORMATION); }
+    if (n == 0) MessageBoxW(hMgr, L"Rien à exporter : aucune playlist IPTV ni source Dossiers/Réseaux.", L"IPTV", MB_ICONINFORMATION);
+    else if (n > 0) { wchar_t m[360]; _snwprintf(m, 359, L"Export terminé : %d playlist(s) IPTV / musique, %d source(s) Dossiers et Réseaux (audio et vidéo).%s", n - expNets, expNets, expNets ? L"\n\nLes mots de passe ne sont pas exportés : ils seront redemandés à la première connexion." : L""); m[359] = 0; MessageBoxW(hMgr, m, L"Iptv/NetWork", MB_ICONINFORMATION); }
     else MessageBoxW(hMgr, L"Export impossible (tar.exe de Windows requis : Windows 10 ou plus récent).", L"IPTV", MB_ICONERROR);
 }
 
-static int impCount;
+static int impCount, impNets;
 static void import_walk(const wchar_t *dir) {
     wchar_t pat[MAX_PATH]; _snwprintf(pat, MAX_PATH - 1, L"%s\\*", dir); pat[MAX_PATH - 1] = 0;
     WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW(pat, &fd); if (h == INVALID_HANDLE_VALUE) return;
@@ -2355,7 +2374,24 @@ static void import_walk(const wchar_t *dir) {
         if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
         wchar_t full[MAX_PATH]; _snwprintf(full, MAX_PATH - 1, L"%s\\%s", dir, fd.cFileName); full[MAX_PATH - 1] = 0;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { import_walk(full); continue; }
-        if (!_wcsicmp(fd.cFileName, L"sources.txt")) {                         /* fusion des adresses sources */
+        if (!_wcsicmp(fd.cFileName, NETEXP)) {                                  /* sources Dossiers / Reseaux : fusion sans doublons */
+            char *t = read_all(full); if (!t) continue; net_load(); int added = 0; char *s = t;
+            while (*s) {
+                char *e = strchr(s, '\n'); if (e) *e = 0;
+                size_t l = strlen(s); while (l && s[l - 1] == '\r') s[--l] = 0;
+                char *f[7] = { s, "", "", "", "", "", "" }; int k = 1; char *q = s;
+                while (k < 7 && (q = strchr(q, '\t'))) { *q++ = 0; f[k++] = q; }
+                if (s[0] != '#' && k >= 3 && f[0][0] && nNets < 64) {
+                    NetSrc nn; memset(&nn, 0, sizeof nn);
+                    u8w(f[0], nn.name, 96); nn.video = f[1][0] == 'V'; u8w(f[2], nn.url, 1100); u8w(f[3], nn.user, 128); nn.insecure = f[5][0] == '1'; nn.grp = -1; net_norm(&nn);
+                    nn.grp = f[6][0] == '0' ? 0 : f[6][0] == '1' ? 1 : (net_kind(nn.url) == 0 && !net_is_unc(nn.url)) ? 0 : 1;
+                    int dup = 0; for (int i = 0; i < nNets; i++) if (!_wcsicmp(nets[i].url, nn.url) && nets[i].grp == nn.grp && nets[i].video == nn.video) { dup = 1; break; }
+                    if (!dup) { nets[nNets++] = nn; added++; }
+                }
+                s = e ? e + 1 : s + strlen(s);
+            }
+            free(t); if (added) { net_save(); impNets += added; }
+        } else if (!_wcsicmp(fd.cFileName, L"sources.txt")) {                    /* fusion des adresses sources */
             char *t = read_all(full); if (!t) continue; char *p = t;
             while (*p) {
                 char *e = strchr(p, '\n'); size_t len = e ? (size_t)(e - p) : strlen(p);
@@ -2390,10 +2426,10 @@ static void act_import_zip(void) {
     CreateDirectoryW(dir, NULL);
     _snwprintf(args, 1999, L"-x -f \"%s\" -C \"%s\"", zip, dir); args[1999] = 0;
     HCURSOR old = SetCursor(LoadCursor(NULL, IDC_WAIT)); int ec = run_tar(args);
-    impCount = 0; if (ec == 0) import_walk(dir);
+    impCount = 0; impNets = 0; if (ec == 0) import_walk(dir);
     SetCursor(old); rm_tree(dir);
     if (ec != 0) MessageBoxW(hMgr, L"Archive illisible (zip invalide, ou tar.exe de Windows absent).", L"IPTV", MB_ICONERROR);
-    else { wchar_t m[260]; _snwprintf(m, 259, L"Import terminé : %d fichier(s) traité(s).\nLes playlists de même nom ont été remplacées ; vos chaînes ont été fusionnées.", impCount); m[259] = 0; MessageBoxW(hMgr, m, L"IPTV", MB_ICONINFORMATION); }
+    else { wchar_t m[420]; _snwprintf(m, 419, L"Import terminé : %d playlist(s) traitée(s), %d source(s) Dossiers/Réseaux ajoutée(s).\nLes playlists de même nom ont été remplacées ; vos chaînes ont été fusionnées ; les sources déjà présentes ne sont pas dupliquées.%s", impCount, impNets, impNets ? L"\n\nLes mots de passe sont à ressaisir (demandés à la première connexion)." : L""); m[419] = 0; MessageBoxW(hMgr, m, L"Iptv/NetWork", MB_ICONINFORMATION); netSrc = -1; netmgr_fill(0); netmgr_fill(1); }
 }
 
 static HWND tabCtl[3][16]; static int tabN[3], curTab;
@@ -2550,7 +2586,7 @@ static void manage_window(void) {
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.34"
+#define LAV_VERSION L"1.35"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
