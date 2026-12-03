@@ -69,9 +69,30 @@ static HMODULE gDll; static wchar_t gDllPath[MAX_PATH];
 #define C_TROU  RGB(42, 47, 55)
 #define C_HOT   RGB(36, 41, 48)
 #define C_RED   RGB(224, 84, 84)
+/* fenetre Parametres : palette claire et geometrie */
+#define N_BG    RGB(241, 245, 249)
+#define N_CARD  RGB(255, 255, 255)
+#define N_LINE  RGB(214, 222, 232)
+#define N_TXT   RGB(30, 41, 59)
+#define N_SUB   RGB(100, 116, 139)
+#define N_TEAL  RGB(0, 150, 136)
+#define N_ORANGE RGB(245, 140, 30)
+#define N_RED   RGB(220, 60, 60)
+#define N_GREEN RGB(22, 163, 74)
+#define SP_SBW  S(220)
+#define SP_BAN  S(92)
+#define SP_W    S(1080)
+#define SP_H    S(660)
+#define SP_MARG S(20)
+#define SP_BW   S(184)
+#define SP_BX   (SP_W - SP_MARG - SP_BW)
+#define SP_LX   (SP_SBW + SP_MARG)
+#define SP_LW   (SP_BX - S(16) - SP_LX)
+#define SP_LT   (SP_BAN + S(18))
+#define SP_LH   (SP_H - SP_LT - SP_MARG)
 
 static HINSTANCE hInst;
-static HWND hMain, hVideo, hPanel, hPanelFs, hMgr, dlgOwner;
+static HWND hMain, hVideo, hPanel, hPanelFs, hMgr, dlgOwner, hTop;
 static HWND owner_w(void) { return hMgr ? hMgr : hMain; }
 static wchar_t dlgPreName[256], dlgPreUrl[1100]; static int dlgNameRO;
 static wchar_t chanTitle[256], selCat[96], selLang[48], selList[MAX_PATH];
@@ -101,7 +122,7 @@ static RECT rVid, rGear, rCam, rIptv, rIptvCfg, rLang, rCat, rChan, rSeek, rVol,
 enum { H_NONE, H_SEEK, H_VOL, H_OPEN, H_PLAY, H_STOP, H_FS, H_TOG, H_AUD, H_SUB, H_GEAR, H_CAM, H_IPTV, H_IPTVCFG, H_LANG, H_CAT, H_CHAN, H_IMG0, H_IMG1, H_IMG2, H_IMG3, H_IMGRST };
 
 static void inval(void);
-static void iptv_menu(void), iptv_cfg_menu(void), lang_menu(void), cat_menu(void), chan_menu(void), manage_window(void), settings_window(void);
+static void iptv_menu(void), iptv_cfg_menu(void), lang_menu(void), cat_menu(void), chan_menu(void), settings_open(int page);
 static void net_src_menu(void), net_browse(void), net_media_menu(void), net_manager(void), net_load(void);
 static HWND cur_panel(void);
 static void capture_open(void), cap_shutdown(void);
@@ -207,20 +228,23 @@ static void refresh_tracks(void) {
 /* ---------- mise en page ---------- */
 static int panel_height(void) { return (tracksVisible ? S(62) : 0) + S(64); }
 
-static void place_viz(int w, int h) { if (hViz) SetWindowPos(hViz, HWND_TOP, 0, 0, w, h, SWP_NOACTIVATE | ((vizOn || !playing) ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)); }
+static void place_viz(int y, int w, int h) { if (hViz) SetWindowPos(hViz, HWND_TOP, 0, y, w, h, SWP_NOACTIVATE | ((vizOn || !playing) ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)); }
 static void do_layout(void) {
     RECT rc; GetClientRect(hMain, &rc);
     int w = rc.right, h = rc.bottom, ph = panel_height(); if (ph > h) ph = h;
     if (fullscreen) {                         /* mode TV : la vidéo occupe tout l'écran */
         ShowWindow(hPanel, SW_HIDE);
-        SetWindowPos(hVideo, NULL, 0, 0, w, h, SWP_NOZORDER); place_viz(w, h);
+        if (hTop) ShowWindow(hTop, SW_HIDE);
+        SetWindowPos(hVideo, NULL, 0, 0, w, h, SWP_NOZORDER); place_viz(0, w, h);
         if (barsShown) {
             POINT p = { 0, h - ph }; ClientToScreen(hMain, &p);
             SetWindowPos(hPanelFs, HWND_TOPMOST, p.x, p.y, w, ph, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         } else ShowWindow(hPanelFs, SW_HIDE);
     } else {
         if (hPanelFs) ShowWindow(hPanelFs, SW_HIDE);
-        SetWindowPos(hVideo, NULL, 0, 0, w, h - ph, SWP_NOZORDER); place_viz(w, h - ph);
+        int th = S(34); if (th > h - ph) th = 0;                          /* barre superieure : info FFmpeg + parametres */
+        if (hTop) SetWindowPos(hTop, HWND_TOP, 0, 0, w, th, SWP_NOACTIVATE | (th ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+        SetWindowPos(hVideo, NULL, 0, th, w, h - ph - th, SWP_NOZORDER); place_viz(th, w, h - ph - th);
         SetWindowPos(hPanel, NULL, 0, h - ph, w, ph, SWP_NOZORDER | SWP_SHOWWINDOW);
     }
 }
@@ -241,9 +265,9 @@ static void calc_rects(int w) {
     SetRect(&rFs, rTog.left - S(2) - bs, by, rTog.left - S(2), by + bs);
     SetRect(&rVol, rFs.left - S(16) - S(100), by + S(10), rFs.left - S(16), by + bs - S(10));
     {   /* IPTV [fleche] [categorie] [chaine] : centre entre le temps et le volume */
-        SetRect(&rGear, rTime.right + S(2), by, rTime.right + S(2) + bs, by + bs);
-        SetRect(&rCam, rGear.right + S(2), by, rGear.right + S(2) + bs, by + bs);
-        int gl = rCam.right + S(6), gr = rVol.left - S(48), bw = S(124), cfg = S(22);
+        SetRect(&rGear, 0, 0, 0, 0);                                    /* l'engrenage est maintenant dans la barre du haut */
+        SetRect(&rCam, rTime.right + S(2), by, rTime.right + S(2) + bs, by + bs);
+        int gl = rCam.right + S(6), gr = rVol.left - S(48), bw = S(124), cfg = 0;
         int avail = gr - gl, cw = (avail - bw - cfg - S(20)) / 3;
         if (cw > S(190)) cw = S(190); if (cw < S(60)) cw = S(60);
         int total = bw + cfg + S(8) + cw * 3 + S(12), x = gl + (avail - total) / 2; if (x < gl) x = gl;
@@ -352,18 +376,6 @@ static void paint_panel(HDC dc, int w, int h) {
     double shown = dragSeek ? seekFrac * gDur : gPos;
     fmt_time(shown, a); fmt_time(gDur, b); _snwprintf(tt, 79, L"%s / %s", a, b); tt[79] = 0;
     text(dc, tt, &rTime, C_DIM, fMono, DT_LEFT);
-    /* engrenage (parametres) */
-    hoverbg(dc, &rGear, H_GEAR);
-    { int cx = (rGear.left + rGear.right) / 2, cy = (rGear.top + rGear.bottom) / 2; POINT g[32];
-      double R = S(9), r = S(6.5);
-      for (int i = 0; i < 8; i++) {
-          double b = i * 3.14159265 / 4;
-          double a[4] = { b - 0.30, b - 0.17, b + 0.17, b + 0.30 }; double rad[4] = { r, R, R, r };
-          for (int k = 0; k < 4; k++) { g[i * 4 + k].x = cx + (LONG)(rad[k] * cos(a[k])); g[i * 4 + k].y = cy + (LONG)(rad[k] * sin(a[k])); }
-      }
-      COLORREF gc = hover == H_GEAR ? C_ACC : C_FG; poly(dc, g, 32, gc);
-      SetDCBrushColor(dc, hover == H_GEAR ? C_HOT : C_BAR); SelectObject(dc, GetStockObject(DC_BRUSH)); SelectObject(dc, GetStockObject(NULL_PEN));
-      Ellipse(dc, cx - S(3), cy - S(3), cx + S(3) + 1, cy + S(3) + 1); }
     /* camera : capture ecran */
     hoverbg(dc, &rCam, H_CAM);
     { int cx = (rCam.left + rCam.right) / 2, cy = (rCam.top + rCam.bottom) / 2; COLORREF kc = hover == H_CAM ? C_ACC : C_FG;
@@ -377,9 +389,6 @@ static void paint_panel(HDC dc, int w, int h) {
     { wchar_t lb[MAX_PATH]; const wchar_t *t = L"Iptv/NetWork";
       if (selList[0]) { if (NETMODE()) wcscpy(lb, !wcscmp(selList, L"@DOSSIERS") ? L"Dossiers" : L"R\u00e9seaux"); else if (!_wcsicmp(selList, MYFILE)) wcscpy(lb, L"Mes cha\u00eenes"); else { wcscpy(lb, selList); wchar_t *d = wcsrchr(lb, L'.'); if (d) *d = 0; } t = lb; }
       RECT tr = rIptv; tr.left += S(4); tr.right -= S(4); text(dc, t, &tr, selList[0] ? C_ACC : C_FG, fUI, DT_CENTER | DT_END_ELLIPSIS); }
-    hoverbg(dc, &rIptvCfg, H_IPTVCFG);
-    { int tx = (rIptvCfg.left + rIptvCfg.right) / 2, ty = (rIptvCfg.top + rIptvCfg.bottom) / 2;
-      POINT tp[3] = { { tx - S(4), ty - S(2) }, { tx + S(4), ty - S(2) }, { tx, ty + S(3) } }; poly(dc, tp, 3, C_ACC); }
     if (NETMODE()) {
         chip2(dc, &rLang, netSrcName[0] ? netSrcName : L"Source", !netSrcName[0], H_LANG);
         chip2(dc, &rCat, netFolderName[0] ? netFolderName : L"Dossier", !netFolderName[0], H_CAT);
@@ -1828,7 +1837,7 @@ static void net_browse(void) {
 static void net_src_menu(void) {
     HMENU m = CreatePopupMenu(); int cnt = 0;
     for (int i = 0; i < nNets; i++) { if (nets[i].grp != netGrp) continue; cnt++; wchar_t e[200], t[260]; esc_amp(nets[i].name, e, 200); _snwprintf(t, 259, L"%s   %s", nets[i].video ? L"[Vid\u00e9o]" : L"[Audio]", e); t[259] = 0; AppendMenuW(m, MF_STRING | (i == netSrc ? MF_CHECKED : 0), 500 + i, t); }
-    if (!cnt) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, netGrp ? L"Aucune source : G\u00e9rer les listes \u2192 onglet R\u00e9seaux" : L"Aucun dossier : G\u00e9rer les listes \u2192 onglet Dossiers");
+    if (!cnt) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, netGrp ? L"Aucune source : \u2699 Param\u00e8tres \u2192 R\u00e9seaux" : L"Aucun dossier : \u2699 Param\u00e8tres \u2192 Dossiers");
     int c = run_menu(m, rLang);
     if (c >= 500 && c < 500 + nNets) {
         netSrc = c - 500; if (net_kind(nets[netSrc].url) == 3) wcscpy(netRoot, L"mega:@"); else wcscpy(netRoot, nets[netSrc].url); wcscpy(netLoc, netRoot); netListed[0] = 0;
@@ -1921,15 +1930,12 @@ static void netmgr_do(int g, int k) {                                  /* k : 0 
     }
 }
 /* creation des deux listes + boutons (appelee par manage_window) ; ctl[g] recoit les handles pour l'affichage par onglet */
+static void sp_lv_style(HWND lv);
 static void netmgr_create(HWND par, int ch, int top, HWND ctl[2][16], int cnt[2]) {
     for (int g = 0; g < 2; g++) {
-        hNetLv[g] = CreateWindowExW(0, WC_LISTVIEWW, NULL, WS_CHILD | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, S(12), top, S(660), ch - top - S(12), par, (HMENU)(INT_PTR)(210 + g), hInst, NULL);
-        SendMessage(hNetLv[g], WM_SETFONT, (WPARAM)fUI, 1);
-        ListView_SetExtendedListViewStyle(hNetLv[g], LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-        ListView_SetBkColor(hNetLv[g], C_BG); ListView_SetTextBkColor(hNetLv[g], C_BG); ListView_SetTextColor(hNetLv[g], C_FG);
-        HMODULE ux = LoadLibraryW(L"uxtheme.dll");
-        if (ux) { HRESULT (WINAPI *st)(HWND, LPCWSTR, LPCWSTR) = (void *)GetProcAddress(ux, "SetWindowTheme"); if (st) { st(hNetLv[g], L"DarkMode_Explorer", NULL); st(ListView_GetHeader(hNetLv[g]), L"DarkMode_ItemsView", NULL); } }
-        const wchar_t *cols[5] = { L"Nom", L"Contenu", L"Type", L"Adresse", L"Utilisateur" }; int cwid[5] = { S(130), S(62), S(100), S(250), S(90) };
+        hNetLv[g] = CreateWindowExW(0, WC_LISTVIEWW, NULL, WS_CHILD | WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, SP_LX, top, SP_LW, SP_LH, par, (HMENU)(INT_PTR)(210 + g), hInst, NULL);
+        sp_lv_style(hNetLv[g]); (void)ch;
+        const wchar_t *cols[5] = { L"Nom", L"Contenu", L"Type", L"Adresse", L"Utilisateur" }; int cwid[5] = { S(130), S(62), S(96), 0, S(84) }; cwid[3] = SP_LW - cwid[0] - cwid[1] - cwid[2] - cwid[4] - S(26);
         for (int i = 0; i < 5; i++) { LVCOLUMN c; memset(&c, 0, sizeof c); c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (LPWSTR)cols[i]; c.cx = cwid[i]; ListView_InsertColumn(hNetLv[g], i, &c); }
         ctl[g][cnt[g]++] = hNetLv[g];
         const wchar_t *lab[5] = { g == 0 ? L"Ajouter un dossier…" : L"Ajouter un réseau…", L"Ajouter un lien MEGA…", L"Modifier…", L"Supprimer", L"Tester la connexion" };
@@ -1979,10 +1985,7 @@ static void iptv_menu(void) {
               AppendMenuW(m, MF_STRING | (NETMODE() && i == netSrc && netGrp == grp ? MF_CHECKED : 0), 12000 + i, e); }
       }
       if (!shown) { AppendMenuW(m, MF_SEPARATOR, 0, NULL); AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"Aucun dossier ni r\u00e9seau d\u00e9fini"); } }
-    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(m, MF_STRING, 8999, L"Gérer les listes…");
     int c = run_menu(m, rIptv);
-    if (c == 8999) { manage_window(); return; }
     if (c >= 12000 && c < 12064 && c - 12000 < nNets) {                      /* source choisie directement dans le menu */
         int i = c - 12000; netGrp = nets[i].grp == 0 ? 0 : 1; wcscpy(selList, netGrp ? L"@RESEAUX" : L"@DOSSIERS"); selLang[0] = 0; selCat[0] = 0; save_sel();
         netSrc = i; if (net_kind(nets[i].url) == 3) wcscpy(netRoot, L"mega:@"); else wcscpy(netRoot, nets[i].url); wcscpy(netLoc, netRoot); netListed[0] = 0;
@@ -2432,161 +2435,10 @@ static void act_import_zip(void) {
     else { wchar_t m[420]; _snwprintf(m, 419, L"Import terminé : %d playlist(s) traitée(s), %d source(s) Dossiers/Réseaux ajoutée(s).\nLes playlists de même nom ont été remplacées ; vos chaînes ont été fusionnées ; les sources déjà présentes ne sont pas dupliquées.%s", impCount, impNets, impNets ? L"\n\nLes mots de passe sont à ressaisir (demandés à la première connexion)." : L""); m[419] = 0; MessageBoxW(hMgr, m, L"Iptv/NetWork", MB_ICONINFORMATION); netSrc = -1; netmgr_fill(0); netmgr_fill(1); }
 }
 
-static HWND tabCtl[3][16]; static int tabN[3], curTab;
-static void draw_tab(const DRAWITEMSTRUCT *d, int active) {
-    wchar_t t[64]; GetWindowTextW(d->hwndItem, t, 64); RECT r = d->rcItem;
-    fill(d->hDC, &r, active ? C_HOT : C_BAR);
-    if (active) frect(d->hDC, r.left, r.bottom - S(3), r.right, r.bottom, C_ACC);
-    text(d->hDC, t, &r, active ? C_ACC : C_FG, fUI, DT_CENTER);
-}
-static void mgr_show_tab(int t) {
-    curTab = t;
-    for (int k = 0; k < 3; k++) for (int i = 0; i < tabN[k]; i++) ShowWindow(tabCtl[k][i], k == t ? SW_SHOW : SW_HIDE);
-    for (int k = 0; k < 3; k++) { HWND b = GetDlgItem(hMgr, 600 + k); if (b) InvalidateRect(b, NULL, FALSE); }
-    if (t == 0) SetFocus(hLv); else if (hNetLv[t - 1]) SetFocus(hNetLv[t - 1]);
-}
-static LRESULT CALLBACK MgrProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    switch (m) {
-    case WM_DRAWITEM: { DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp; if (di->CtlID >= 600 && di->CtlID <= 602) draw_tab(di, (int)di->CtlID - 600 == curTab); else draw_btn(di, 0); return TRUE; }
-    case WM_NOTIFY: {
-        NMHDR *nh = (NMHDR *)lp;
-        if (nh->code == NM_DBLCLK && (nh->hwndFrom == hNetLv[0] || nh->hwndFrom == hNetLv[1])) { netmgr_do(nh->hwndFrom == hNetLv[1], 2); return 0; }
-        if (nh->code == HDN_BEGINTRACKW || nh->code == HDN_DIVIDERDBLCLICKW) { NMHEADER *nmh = (NMHEADER *)lp; if (nmh->iItem == 4) return TRUE; return FALSE; }
-        if (nh->hwndFrom == hLv && nh->code == NM_CUSTOMDRAW) {
-            NMLVCUSTOMDRAW *cd = (NMLVCUSTOMDRAW *)lp;
-            switch (cd->nmcd.dwDrawStage) {
-            case CDDS_PREPAINT: return CDRF_NOTIFYITEMDRAW;
-            case CDDS_ITEMPREPAINT: return CDRF_NOTIFYSUBITEMDRAW;
-            case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
-                int r = (int)cd->nmcd.dwItemSpec;
-                if (cd->iSubItem == 4) {                                   /* indicateur : point colore, centre */
-                    RECT rc; ListView_GetSubItemRect(hLv, r, 4, LVIR_BOUNDS, &rc); HDC dc = cd->nmcd.hdc;
-                    int sel = (ListView_GetItemState(hLv, r, LVIS_SELECTED) & LVIS_SELECTED) != 0;
-                    fill(dc, &rc, sel ? C_TROU : C_BG);
-                    int st = (r >= 0 && r < 1024) ? rowState[r] : 0;
-                    COLORREF col = st == 1 ? RGB(60, 200, 90) : st == 2 ? RGB(225, 85, 75) : C_DIM;
-                    int cx = (rc.left + rc.right) / 2, cy = (rc.top + rc.bottom) / 2, rad = S(5);
-                    SetDCBrushColor(dc, col); SelectObject(dc, GetStockObject(DC_BRUSH)); SelectObject(dc, GetStockObject(NULL_PEN));
-                    Ellipse(dc, cx - rad, cy - rad, cx + rad + 1, cy + rad + 1);
-                    return CDRF_SKIPDEFAULT;
-                }
-                cd->clrTextBk = C_BG; cd->clrText = C_FG;
-                return CDRF_NEWFONT; }
-            }
-            return CDRF_DODEFAULT;
-        }
-        if (nh->hwndFrom == hLv) {
-            if (nh->code == LVN_ITEMCHANGED) mgr_buttons();
-            else if (nh->code == NM_DBLCLK) {
-                int pl, idx; if (mgr_get(&pl, &idx)) { if (!pl) { play_channel(idx); mgrDone = 1; } else act_edit(), mgr_fill(), mgr_buttons(); }
-            }
-        }
-        return 0; }
-    case WM_COMMAND:
-        switch (LOWORD(wp)) {
-        case M_ADDC: act_add_channel(); mgr_fill(); mgr_buttons(); break;
-        case M_ADDP: act_add_playlist(); mgr_fill(); mgr_buttons(); break;
-        case M_IMP: act_import(); mgr_fill(); mgr_buttons(); break;
-        case M_EDIT: act_edit(); mgr_fill(); mgr_buttons(); break;
-        case M_REPL: act_replace(); mgr_fill(); mgr_buttons(); break;
-        case M_REF: act_refresh(); mgr_fill(); mgr_buttons(); break;
-        case M_DEL: act_delete(); mgr_fill(); mgr_buttons(); break;
-        case M_EXP: act_export(); break;
-        case M_IMPZ: act_import_zip(); mgr_fill(); mgr_buttons(); break;
-        case M_DIR: ShellExecuteW(NULL, L"open", iptvDir, NULL, NULL, SW_SHOWNORMAL); break;
-        case 600: case 601: case 602: mgr_show_tab(LOWORD(wp) - 600); break;
-        case 700: case 701: case 702: case 703: case 704: netmgr_do(0, LOWORD(wp) - 700); break;
-        case 710: case 711: case 712: case 713: case 714: netmgr_do(1, LOWORD(wp) - 710); break;
-        case IDCANCEL: mgrDone = 1; break;
-        }
-        return 0;
-    case WM_MGR_STATE: if (wp < 1024) { rowState[wp] = (int)lp; ListView_RedrawItems(hLv, (int)wp, (int)wp); } return 0;
-    case WM_CLOSE: mgrDone = 1; return 0;
-    }
-    return DefWindowProc(h, m, wp, lp);
-}
-
-static void manage_window(void) {
-    static int reg = 0; iptv_init_dir();
-    if (!reg) {
-        if (!brDlg) { brDlg = CreateSolidBrush(C_BAR); brEdit = CreateSolidBrush(C_BG); }
-        WNDCLASSW wc; memset(&wc, 0, sizeof wc);
-        wc.lpfnWndProc = MgrProc; wc.hInstance = hInst; wc.lpszClassName = L"LavMgr";
-        wc.hbrBackground = brDlg; wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
-        RegisterClassW(&wc); reg = 1;
-    }
-    mgrDone = 0;
-    hMgr = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LavMgr", L"Gestion : IPTV, dossiers et r\u00e9seaux", WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
-                           0, 0, 300, 200, hMain, NULL, hInst, NULL);
-    int cw = S(860), ch = S(520);
-    RECT wr, cr; GetWindowRect(hMgr, &wr); GetClientRect(hMgr, &cr);
-    int ow = (wr.right - wr.left) - cr.right + cw, oh = (wr.bottom - wr.top) - cr.bottom + ch;
-    RECT mr; GetWindowRect(hMain, &mr);
-    SetWindowPos(hMgr, NULL, mr.left + ((mr.right - mr.left) - ow) / 2, mr.top + ((mr.bottom - mr.top) - oh) / 2, ow, oh, SWP_NOZORDER);
-    BOOL dark = TRUE; HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    if (dwm) { HRESULT (WINAPI *f)(HWND, DWORD, LPCVOID, DWORD) = (void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
-               if (f) { f(hMgr, 20, &dark, sizeof dark); f(hMgr, 19, &dark, sizeof dark); } }
-
-    hLv = CreateWindowExW(0, WC_LISTVIEWW, NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-                          S(12), S(58), S(660), ch - S(70), hMgr, (HMENU)200, hInst, NULL);
-    SendMessage(hLv, WM_SETFONT, (WPARAM)fUI, 1);
-    ListView_SetExtendedListViewStyle(hLv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-    ListView_SetBkColor(hLv, C_BG); ListView_SetTextBkColor(hLv, C_BG); ListView_SetTextColor(hLv, C_FG);
-    HMODULE ux = LoadLibraryW(L"uxtheme.dll");
-    if (ux) { HRESULT (WINAPI *st)(HWND, LPCWSTR, LPCWSTR) = (void *)GetProcAddress(ux, "SetWindowTheme");
-              if (st) { st(hLv, L"DarkMode_Explorer", NULL); st(ListView_GetHeader(hLv), L"DarkMode_ItemsView", NULL); } }
-    const wchar_t *cols[5] = { L"Nom", L"Type", L"Chaînes", L"Adresse / source", L"État" };
-    int cwid[5] = { S(190), S(66), S(66), 0, S(40) };                     /* État : largeur fixe, calee sur le point */
-    { RECT lr; GetClientRect(hLv, &lr); cwid[3] = lr.right - GetSystemMetrics(SM_CXVSCROLL) - cwid[0] - cwid[1] - cwid[2] - cwid[4]; if (cwid[3] < S(100)) cwid[3] = S(100); }
-    for (int i = 0; i < 5; i++) {
-        LVCOLUMN c; memset(&c, 0, sizeof c); c.mask = LVCF_TEXT | LVCF_WIDTH | (i == 4 ? LVCF_FMT : 0); c.pszText = (LPWSTR)cols[i]; c.cx = cwid[i];
-        if (i == 4) c.fmt = LVCFMT_CENTER;
-        ListView_InsertColumn(hLv, i, &c);
-    }
-    const wchar_t *lab[10] = { L"Ajouter une chaîne…", L"Ajouter une playlist…", L"Importer un fichier…", L"Modifier…",
-                               L"Remplacer…", L"Actualiser", L"Supprimer", L"Exporter (zip)…", L"Importer (zip)…", L"Ouvrir le dossier" };
-    int y = S(58);
-    for (int i = 0; i < 10; i++) {
-        mgrBtn[i] = CreateWindowExW(0, L"BUTTON", lab[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(686), y, S(160), S(30), hMgr, (HMENU)(INT_PTR)(301 + i), hInst, NULL);
-        y += S(30) + S((i == 2 || i == 6) ? 18 : 6);
-    }
-    CreateWindowExW(0, L"BUTTON", L"Fermer", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(686), ch - S(12) - S(30), S(160), S(30), hMgr, (HMENU)IDCANCEL, hInst, NULL);
-
-    /* onglets : IPTV / Dossiers / Reseaux */
-    for (int t = 0; t < 3; t++) tabN[t] = 0;
-    tabCtl[0][tabN[0]++] = hLv; for (int i = 0; i < 10; i++) tabCtl[0][tabN[0]++] = mgrBtn[i];
-    { HWND nc[2][16]; int nn[2] = { 0, 0 }; netmgr_create(hMgr, ch, S(58), nc, nn);
-      for (int g = 0; g < 2; g++) for (int i = 0; i < nn[g]; i++) tabCtl[1 + g][tabN[1 + g]++] = nc[g][i]; }
-    { const wchar_t *tl[3] = { L"IPTV", L"Dossiers", L"R\u00e9seaux" };
-      for (int t = 0; t < 3; t++) CreateWindowExW(0, L"BUTTON", tl[t], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(12) + t * S(138), S(10), S(132), S(34), hMgr, (HMENU)(INT_PTR)(600 + t), hInst, NULL); }
-    curTab = 0; mgr_show_tab(0);
-    mgr_fill(); mgr_buttons();
-    int prevMenu = menuOpen; menuOpen = 1; EnableWindow(hMain, FALSE);
-    ShowWindow(hMgr, SW_SHOW); SetForegroundWindow(hMgr); SetFocus(hLv);
-    MSG msg;
-    while (!mgrDone) {
-        int r = GetMessage(&msg, NULL, 0, 0);
-        if (r <= 0) { if (r == 0) PostQuitMessage((int)msg.wParam); break; }
-        if (!IsDialogMessage(hMgr, &msg)) { TranslateMessage(&msg); DispatchMessage(&msg); }
-    }
-    { int own = 0; for (int i = 0; i < nChans; i++) if (chans[i].file == 0) own++;
-      if (own) save_own(-1); }
-    archive_auto();                               /* export zip horodate dans archive\ */                       /* fermeture (bouton Fermer, croix ou Echap) : toute la liste est reecrite sur disque */
-    EnableWindow(hMain, TRUE); DestroyWindow(hMgr); hMgr = NULL; menuOpen = prevMenu;
-    SetForegroundWindow(hMain);
-    /* la selection langue / categorie doit rester valide apres les modifications */
-    load_channels();
-    { int ok = !selList[0] || NETMODE(); for (int f = 0; f < nFiles; f++) if (!_wcsicmp(fileNames[f], selList)) ok = 1; if (!ok) { selList[0] = 0; selLang[0] = 0; selCat[0] = 0; } }
-    build_cats();
-    { int ok = !selLang[0]; for (int k = 0; k < nLangs; k++) if (!wcscmp(langs[k], selLang)) ok = 1; if (!ok) { selLang[0] = 0; selCat[0] = 0; } }
-    build_cats();
-    { int ok = !selCat[0]; for (int k = 0; k < nCats; k++) if (!wcscmp(cats[k], selCat)) ok = 1; if (!ok) selCat[0] = 0; }
-    save_sel(); inval();
-}
 
 
 /* ================= parametres : versions et mise a jour ================= */
-#define LAV_VERSION L"1.35"
+#define LAV_VERSION L"1.36"
 #define WM_SET_ONLINE (WM_APP + 10)
 #define WM_SET_UPD    (WM_APP + 11)
 static HWND hSet, hsVal[5], hsStatus, hsUpd, hsRestart;
@@ -2816,6 +2668,7 @@ static DWORD WINAPI ff_fetch_thread(LPVOID a) {
         ffOnlineState = 1;
     }
     if (IsWindow(h)) PostMessage(h, WM_SET_FFONLINE, 0, 0);
+    if (hMain && h != hMain && IsWindow(hMain)) PostMessage(hMain, WM_SET_FFONLINE, 0, 0);        /* barre du haut */
     return 0;
 }
 
@@ -2890,6 +2743,46 @@ static void set_ff_refresh(void) {
     SetWindowTextW(hsFf[1], ffInstVer[0] ? ffInstVer : L"\u2026");
     EnableWindow(hsFfUpd, ffOnlineState == 1 && !ffUpdRunning && !capRunning && (!pres || ff_update_available()));
     InvalidateRect(hSet, NULL, TRUE);
+}
+
+/* ================= barre du haut : etat de FFmpeg (orange) + icone parametres ================= */
+static wchar_t topMsg[120]; static int topHover, spLastPage; static RECT rTopGear, rTopMsg;
+static void top_refresh(void) {
+    topMsg[0] = 0;
+    if (!ff_present()) wcscpy(topMsg, L"●  FFmpeg non installé");
+    else if (ffOnlineState == 1) wcscpy(topMsg, ff_update_available() ? L"●  FFmpeg : mise à jour disponible" : L"●  FFmpeg à jour");
+    else if (ffOnlineState == 2 && ffInstVer[0]) { _snwprintf(topMsg, 119, L"●  FFmpeg %s", ffInstVer); topMsg[119] = 0; }
+    if (hTop) InvalidateRect(hTop, NULL, FALSE);
+}
+static LRESULT CALLBACK TopProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc0 = BeginPaint(h, &ps); RECT rc; GetClientRect(h, &rc);
+        HDC dc = CreateCompatibleDC(dc0); HBITMAP bm = CreateCompatibleBitmap(dc0, rc.right, rc.bottom); HGDIOBJ ob = SelectObject(dc, bm);
+        fill(dc, &rc, C_BAR); frect(dc, 0, rc.bottom - 1, rc.right, rc.bottom, C_TROU);
+        int bs = rc.bottom - 2; SetRect(&rTopGear, rc.right - S(8) - bs, 1, rc.right - S(8), rc.bottom - 1);
+        if (topMsg[0]) { SetRect(&rTopMsg, rTopGear.left - S(10) - S(340), 0, rTopGear.left - S(8), rc.bottom - 1); text(dc, topMsg, &rTopMsg, topHover == 2 ? RGB(255, 190, 90) : RGB(255, 152, 0), fUI, DT_RIGHT | DT_END_ELLIPSIS); }
+        else SetRectEmpty(&rTopMsg);
+        if (topHover == 1) fill(dc, &rTopGear, C_HOT);
+        { int cx = (rTopGear.left + rTopGear.right) / 2, cy = (rTopGear.top + rTopGear.bottom) / 2; POINT g[32]; double R = S(9), r = S(6.5);
+          for (int i = 0; i < 8; i++) { double b = i * 3.14159265 / 4; double a[4] = { b - 0.30, b - 0.17, b + 0.17, b + 0.30 }; double rad[4] = { r, R, R, r };
+              for (int k = 0; k < 4; k++) { g[i * 4 + k].x = cx + (LONG)(rad[k] * cos(a[k])); g[i * 4 + k].y = cy + (LONG)(rad[k] * sin(a[k])); } }
+          poly(dc, g, 32, topHover == 1 ? RGB(255, 152, 0) : C_FG);
+          SetDCBrushColor(dc, topHover == 1 ? C_HOT : C_BAR); SelectObject(dc, GetStockObject(DC_BRUSH)); SelectObject(dc, GetStockObject(NULL_PEN));
+          Ellipse(dc, cx - S(3), cy - S(3), cx + S(3) + 1, cy + S(3) + 1); }
+        BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY); SelectObject(dc, ob); DeleteObject(bm); DeleteDC(dc); EndPaint(h, &ps); return 0; }
+    case WM_MOUSEMOVE: {
+        POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) }; int t = PtInRect(&rTopGear, p) ? 1 : PtInRect(&rTopMsg, p) ? 2 : 0;
+        if (t != topHover) { topHover = t; InvalidateRect(h, NULL, FALSE); }
+        TRACKMOUSEEVENT tme = { sizeof tme, TME_LEAVE, h, 0 }; TrackMouseEvent(&tme); return 0; }
+    case WM_MOUSELEAVE: topHover = 0; InvalidateRect(h, NULL, FALSE); return 0;
+    case WM_SETCURSOR: if (topHover) { SetCursor(LoadCursor(NULL, IDC_HAND)); return TRUE; } break;
+    case WM_LBUTTONDOWN: { POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (PtInRect(&rTopGear, p)) settings_open(spLastPage); else if (PtInRect(&rTopMsg, p)) settings_open(3);
+        return 0; }
+    }
+    return DefWindowProc(h, m, wp, lp);
 }
 
 static void set_refresh(void) {
@@ -3091,25 +2984,213 @@ static LRESULT CALLBACK SetProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProc(h, m, wp, lp);
 }
 
-static void settings_window(void) {
-    static int reg = 0;
-    if (!reg) {
-        if (!brDlg) { brDlg = CreateSolidBrush(C_BAR); brEdit = CreateSolidBrush(C_BG); }
-        WNDCLASSW wc; memset(&wc, 0, sizeof wc);
-        wc.lpfnWndProc = SetProc; wc.hInstance = hInst; wc.lpszClassName = L"LavSet";
-        wc.hbrBackground = brDlg; wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
-        RegisterClassW(&wc); reg = 1;
+/* ================= fenetre PARAMETRES : IPTV, Dossiers, Reseaux, Systeme (design clair, menu lateral) ================= */
+static HWND tabCtl[4][40]; static int tabN[4], curTab;
+static struct { int y; const wchar_t *t; } spCap[3][4]; static int spCapN[3];
+static HFONT fSpT, fSpS, fSpH, fSpN, fSpB; static HBRUSH brSpCard;
+static COLORREF side_col(int y, int h) { double k = h ? (double)y / h : 0; return RGB((int)(14 + 18 * k), (int)(22 + 38 * k), (int)(40 + 62 * k)); }
+static COLORREF mix2(COLORREF a, COLORREF b, double f) { return RGB((int)(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * f), (int)(GetGValue(a) + (GetGValue(b) - GetGValue(a)) * f), (int)(GetBValue(a) + (GetBValue(b) - GetBValue(a)) * f)); }
+static void sp_fonts(void) {
+    if (fSpT) return;
+    fSpT = CreateFontW(-MulDiv(21, dpi, 72), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    fSpS = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    fSpH = CreateFontW(-MulDiv(11, dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    fSpN = CreateFontW(-MulDiv(11, dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    fSpB = CreateFontW(-MulDiv(10, dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    brSpCard = CreateSolidBrush(N_CARD);
+}
+static void sp_round(HDC dc, const RECT *r, COLORREF fc, COLORREF line, int rad) {
+    HPEN pn = CreatePen(PS_SOLID, 1, line); HBRUSH br = CreateSolidBrush(fc); HGDIOBJ op = SelectObject(dc, pn), ob = SelectObject(dc, br);
+    RoundRect(dc, r->left, r->top, r->right, r->bottom, rad * 2, rad * 2); SelectObject(dc, op); SelectObject(dc, ob); DeleteObject(pn); DeleteObject(br);
+}
+static void sp_gear(HDC dc, int cx, int cy, double R, COLORREF col, COLORREF hole) {
+    POINT g[32]; double r = R * 0.72;
+    for (int i = 0; i < 8; i++) { double b = i * 3.14159265 / 4; double a[4] = { b - 0.30, b - 0.17, b + 0.17, b + 0.30 }; double rad[4] = { r, R, R, r };
+        for (int k = 0; k < 4; k++) { g[i * 4 + k].x = cx + (LONG)(rad[k] * cos(a[k])); g[i * 4 + k].y = cy + (LONG)(rad[k] * sin(a[k])); } }
+    poly(dc, g, 32, col); SetDCBrushColor(dc, hole); SelectObject(dc, GetStockObject(DC_BRUSH)); SelectObject(dc, GetStockObject(NULL_PEN));
+    int h = (int)(R * 0.33); Ellipse(dc, cx - h, cy - h, cx + h + 1, cy + h + 1);
+}
+static void sp_icon(HDC dc, int kind, int cx, int cy, COLORREF c, COLORREF bg) {     /* petits pictogrammes dessines au trait */
+    HPEN pn = CreatePen(PS_SOLID, S(2), c), op = (HPEN)SelectObject(dc, pn); HBRUSH ob = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
+    if (kind == 0) {                                                       /* IPTV : television */
+        RoundRect(dc, cx - S(11), cy - S(6), cx + S(11), cy + S(9), S(5), S(5));
+        MoveToEx(dc, cx - S(5), cy - S(11), NULL); LineTo(dc, cx, cy - S(6)); LineTo(dc, cx + S(5), cy - S(11));
+    } else if (kind == 1) {                                                /* Dossiers : classeur */
+        POINT f[7] = { { cx - S(11), cy - S(8) }, { cx - S(3), cy - S(8) }, { cx, cy - S(5) }, { cx + S(11), cy - S(5) }, { cx + S(11), cy + S(9) }, { cx - S(11), cy + S(9) }, { cx - S(11), cy - S(8) } };
+        Polyline(dc, f, 7);
+    } else if (kind == 2) {                                                /* Reseaux : globe */
+        Ellipse(dc, cx - S(10), cy - S(10), cx + S(11), cy + S(11)); Ellipse(dc, cx - S(4), cy - S(10), cx + S(5), cy + S(11));
+        MoveToEx(dc, cx - S(10), cy, NULL); LineTo(dc, cx + S(11), cy);
     }
-    setDone = 0; onlineState = 0; updMsg[0] = 0; updOk = 0;
-    hSet = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LavSet", L"Paramètres", WS_POPUP | WS_CAPTION | WS_SYSMENU, 0, 0, 300, 200, hMain, NULL, hInst, NULL);
-    int cw = S(640), ch = S(500);
-    RECT wr, cr; GetWindowRect(hSet, &wr); GetClientRect(hSet, &cr);
-    int ow = (wr.right - wr.left) - cr.right + cw, oh = (wr.bottom - wr.top) - cr.bottom + ch;
-    RECT mr; GetWindowRect(hMain, &mr);
-    SetWindowPos(hSet, NULL, mr.left + ((mr.right - mr.left) - ow) / 2, mr.top + ((mr.bottom - mr.top) - oh) / 2, ow, oh, SWP_NOZORDER);
-    BOOL dark = TRUE; HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-    if (dwm) { HRESULT (WINAPI *f)(HWND, DWORD, LPCVOID, DWORD) = (void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
-               if (f) { f(hSet, 20, &dark, sizeof dark); f(hSet, 19, &dark, sizeof dark); } }
+    SelectObject(dc, ob); SelectObject(dc, op); DeleteObject(pn);
+    if (kind == 3) sp_gear(dc, cx, cy, S(11), c, bg);                      /* Systeme : engrenage */
+}
+static int sp_btn_style(UINT id) {                                         /* 0 neutre, 1 principal, 2 orange, 3 danger */
+    if (id == M_ADDC || id == M_ADDP || id == 700 || id == 710 || id == 431) return 1;
+    if (id == 701 || id == 711) return 2;
+    if (id == M_DEL || id == 703 || id == 713) return 3;
+    return 0;
+}
+static void sp_draw_btn(const DRAWITEMSTRUCT *d) {
+    HDC dc = d->hDC; RECT r = d->rcItem; int dis = (d->itemState & ODS_DISABLED) != 0, sel = (d->itemState & ODS_SELECTED) != 0; wchar_t t[96]; GetWindowTextW(d->hwndItem, t, 96);
+    if (d->CtlID == IDCANCEL) {                                            /* bouton Fermer de la barre laterale */
+        RECT cr; GetClientRect(GetParent(d->hwndItem), &cr); RECT wr; GetWindowRect(d->hwndItem, &wr); POINT p = { wr.left, wr.top }; ScreenToClient(GetParent(d->hwndItem), &p);
+        fill(dc, &r, side_col(p.y + (r.bottom - r.top) / 2, cr.bottom));
+        sp_round(dc, &r, sel ? RGB(60, 84, 130) : RGB(38, 58, 96), RGB(70, 96, 146), S(8)); text(dc, t, &r, RGB(225, 233, 248), fSpB, DT_CENTER); return; }
+    if (d->CtlID == 430 || d->CtlID == 432) {                              /* icone de mise a jour : fleche vers le bas */
+        fill(dc, &r, N_CARD); sp_round(dc, &r, dis ? RGB(226, 232, 240) : (sel ? RGB(0, 120, 108) : N_TEAL), dis ? N_LINE : N_TEAL, S(7));
+        COLORREF c = dis ? RGB(160, 174, 192) : RGB(255, 255, 255); int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+        frect(dc, cx - S(2), cy - S(8), cx + S(2), cy + S(1), c); POINT tp[3] = { { cx - S(7), cy }, { cx + S(7), cy }, { cx, cy + S(7) } }; poly(dc, tp, 3, c);
+        frect(dc, cx - S(8), cy + S(9), cx + S(8), cy + S(11), c); return; }
+    int st = sp_btn_style(d->CtlID); COLORREF fc, lc, tc;
+    if (dis) { fc = RGB(226, 232, 240); lc = RGB(226, 232, 240); tc = RGB(148, 163, 184); }
+    else if (st == 1) { fc = sel ? RGB(0, 120, 108) : N_TEAL; lc = fc; tc = RGB(255, 255, 255); }
+    else if (st == 2) { fc = sel ? RGB(214, 112, 14) : N_ORANGE; lc = fc; tc = RGB(255, 255, 255); }
+    else if (st == 3) { fc = sel ? RGB(254, 226, 226) : N_CARD; lc = N_RED; tc = N_RED; }
+    else { fc = sel ? RGB(226, 232, 240) : N_CARD; lc = RGB(203, 213, 225); tc = N_TXT; }
+    fill(dc, &r, N_BG); sp_round(dc, &r, fc, lc, S(8)); text(dc, t, &r, tc, fSpB, DT_CENTER);
+}
+static void sp_draw_nav(const DRAWITEMSTRUCT *d) {
+    HDC dc = d->hDC; RECT r = d->rcItem; int id = (int)d->CtlID - 600, act = id == curTab;
+    RECT cr; GetClientRect(GetParent(d->hwndItem), &cr); RECT wr; GetWindowRect(d->hwndItem, &wr); POINT p = { wr.left, wr.top }; ScreenToClient(GetParent(d->hwndItem), &p);
+    COLORREF bg = side_col(p.y + (r.bottom - r.top) / 2, cr.bottom); fill(dc, &r, bg);
+    RECT pill = r; pill.left += S(2); pill.right -= S(2);
+    if (act) { sp_round(dc, &pill, mix2(bg, RGB(255, 255, 255), 0.13), mix2(bg, RGB(255, 255, 255), 0.13), S(10)); frect(dc, r.left + S(2), r.top + S(10), r.left + S(6), r.bottom - S(10), N_ORANGE); }
+    COLORREF c = act ? RGB(255, 255, 255) : RGB(168, 184, 212);
+    sp_icon(dc, id, r.left + S(34), (r.top + r.bottom) / 2, act ? N_ORANGE : c, mix2(bg, RGB(255, 255, 255), act ? 0.13 : 0));
+    wchar_t t[64]; GetWindowTextW(d->hwndItem, t, 64); RECT tr = r; tr.left += S(62); text(dc, t, &tr, c, fSpN, DT_LEFT);
+}
+static void draw_page(HDC dc, int w, int h) {
+    static const wchar_t *ttl[4] = { L"IPTV et musique", L"Dossiers", L"Réseaux", L"Système" };
+    static const wchar_t *sub[4] = { L"Vos playlists de chaînes TV et de radios : ajoutez, actualisez, importez ou exportez vos listes.",
+        L"Les dossiers de cet ordinateur qui contiennent vos musiques ou vos vidéos (type audio ou vidéo au choix).",
+        L"Partages réseau (Windows, FTP, WebDAV) et liens MEGA. Les mots de passe sont enregistrés de façon chiffrée.",
+        L"Versions installées et mises à jour : application, bibliothèque de lecture (libmpv) et FFmpeg pour la capture." };
+    int SB = SP_SBW, BAN = SP_BAN;
+    for (int y = 0; y < h; y += S(3)) { RECT b = { 0, y, SB, y + S(3) }; fill(dc, &b, side_col(y, h)); }       /* barre laterale degradee */
+    RECT cont = { SB, 0, w, h }; fill(dc, &cont, N_BG);
+    for (int x = SB; x < w; x += S(4)) { RECT b = { x, 0, x + S(4), BAN }; fill(dc, &b, mix2(RGB(0, 137, 123), RGB(30, 96, 200), (double)(x - SB) / (w - SB))); }   /* bandeau */
+    frect(dc, SB, BAN, w, BAN + S(3), mix2(RGB(0, 137, 123), RGB(30, 96, 200), 0.5));
+    /* marque */
+    { RECT lg = { S(20), S(22), S(62), S(64) }; HPEN pn = CreatePen(PS_SOLID, 1, N_ORANGE); HBRUSH br = CreateSolidBrush(N_ORANGE); HGDIOBJ op = SelectObject(dc, pn), ob = SelectObject(dc, br);
+      Ellipse(dc, lg.left, lg.top, lg.right, lg.bottom); SelectObject(dc, op); SelectObject(dc, ob); DeleteObject(pn); DeleteObject(br);
+      text(dc, L"P", &lg, RGB(255, 255, 255), fSpT, DT_CENTER);
+      RECT t1 = { S(72), S(18), SB - S(8), S(46) }, t2 = { S(72), S(44), SB - S(8), S(66) };
+      text(dc, L"P-Lite", &t1, RGB(255, 255, 255), fSpT, DT_LEFT); text(dc, L"Paramètres", &t2, RGB(150, 170, 205), fSpS, DT_LEFT); }
+    { wchar_t v[64]; _snwprintf(v, 63, L"Version %s", LAV_VERSION); v[63] = 0; RECT vr = { S(20), h - S(112), SB - S(10), h - S(92) }; text(dc, v, &vr, RGB(120, 140, 178), fSpS, DT_LEFT); }
+    /* titre de page */
+    { RECT a = { SB + S(24), S(12), w - S(20), S(50) }; text(dc, ttl[curTab], &a, RGB(255, 255, 255), fSpT, DT_LEFT);
+      RECT b = { SB + S(24), S(50), w - S(24), BAN - S(4) }; SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(226, 240, 250)); SelectObject(dc, fSpS);
+      DrawTextW(dc, sub[curTab], -1, &b, DT_WORDBREAK | DT_NOPREFIX); }
+    if (curTab < 3) {                                                      /* intitules des groupes de boutons */
+        for (int g = 0; g < spCapN[curTab]; g++) {
+            RECT c = { SP_BX, spCap[curTab][g].y, SP_BX + SP_BW, spCap[curTab][g].y + S(18) };
+            text(dc, spCap[curTab][g].t, &c, N_SUB, fSmall, DT_LEFT); frect(dc, SP_BX, spCap[curTab][g].y + S(19), SP_BX + SP_BW, spCap[curTab][g].y + S(20), N_LINE); }
+    } else {                                                               /* cartes de la page Systeme */
+        int CL = SB + SP_MARG, CW = w - CL - SP_MARG, y1 = BAN + S(18), y2 = y1 + S(84) + S(14), y3 = y2 + S(206) + S(14);
+        RECT c1 = { CL, y1, CL + CW, y1 + S(84) }, c2 = { CL, y2, CL + CW, y2 + S(206) }, c3 = { CL, y3, CL + CW, y3 + S(176) };
+        const RECT *cs[3] = { &c1, &c2, &c3 }; const wchar_t *ct[3] = { L"Application", L"Lecture audio et vidéo  (libmpv)", L"Capture d'écran  (FFmpeg)" };
+        for (int i = 0; i < 3; i++) { sp_round(dc, cs[i], N_CARD, N_LINE, S(10)); frect(dc, cs[i]->left + S(2), cs[i]->top + S(14), cs[i]->left + S(6), cs[i]->top + S(32), N_TEAL);
+            RECT tr = { cs[i]->left + S(18), cs[i]->top + S(10), cs[i]->right - S(10), cs[i]->top + S(36) }; text(dc, ct[i], &tr, N_TXT, fSpH, DT_LEFT); }
+    }
+}
+static void mgr_show_tab(int t) {
+    curTab = t;
+    for (int k = 0; k < 4; k++) for (int i = 0; i < tabN[k]; i++) ShowWindow(tabCtl[k][i], k == t ? SW_SHOW : SW_HIDE);
+    if (hsRestart) ShowWindow(hsRestart, (t == 3 && updOk) ? SW_SHOW : SW_HIDE);
+    for (int k = 0; k < 4; k++) { HWND b = GetDlgItem(hMgr, 600 + k); if (b) InvalidateRect(b, NULL, FALSE); }
+    InvalidateRect(hMgr, NULL, FALSE);
+    if (t == 0) SetFocus(hLv); else if (t < 3 && hNetLv[t - 1]) SetFocus(hNetLv[t - 1]);
+}
+static COLORREF sp_status_clr(COLORREF c) { return c == C_ACC ? RGB(217, 119, 6) : c == RGB(60, 200, 90) ? N_GREEN : N_SUB; }
+static void sp_lv_custom(NMLVCUSTOMDRAW *cd, HWND lv, LRESULT *res) {
+    switch (cd->nmcd.dwDrawStage) {
+    case CDDS_PREPAINT: *res = CDRF_NOTIFYITEMDRAW; return;
+    case CDDS_ITEMPREPAINT: *res = CDRF_NOTIFYSUBITEMDRAW; return;
+    case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
+        int r = (int)cd->nmcd.dwItemSpec, sel = (ListView_GetItemState(lv, r, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+        COLORREF bg = sel ? RGB(204, 235, 231) : (r & 1) ? RGB(246, 249, 252) : RGB(255, 255, 255);
+        if (lv == hLv && cd->iSubItem == 4) {                              /* indicateur d'etat : pastille coloree */
+            RECT rc; ListView_GetSubItemRect(lv, r, 4, LVIR_BOUNDS, &rc); HDC dc = cd->nmcd.hdc; fill(dc, &rc, bg);
+            int s2 = (r >= 0 && r < 1024) ? rowState[r] : 0; COLORREF col = s2 == 1 ? N_GREEN : s2 == 2 ? N_RED : RGB(148, 163, 184);
+            int cx = (rc.left + rc.right) / 2, cy = (rc.top + rc.bottom) / 2, rad = S(6);
+            SetDCBrushColor(dc, col); SelectObject(dc, GetStockObject(DC_BRUSH)); SelectObject(dc, GetStockObject(NULL_PEN)); Ellipse(dc, cx - rad, cy - rad, cx + rad + 1, cy + rad + 1);
+            *res = CDRF_SKIPDEFAULT; return; }
+        cd->clrTextBk = bg; cd->clrText = N_TXT; *res = CDRF_NEWFONT; return; }
+    }
+    *res = CDRF_DODEFAULT;
+}
+static LRESULT CALLBACK MgrProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC dc0 = BeginPaint(h, &ps); RECT rc; GetClientRect(h, &rc);
+        HDC dc = CreateCompatibleDC(dc0); HBITMAP bm = CreateCompatibleBitmap(dc0, rc.right, rc.bottom); HGDIOBJ ob = SelectObject(dc, bm);
+        draw_page(dc, rc.right, rc.bottom); BitBlt(dc0, 0, 0, rc.right, rc.bottom, dc, 0, 0, SRCCOPY); SelectObject(dc, ob); DeleteObject(bm); DeleteDC(dc); EndPaint(h, &ps); return 0; }
+    case WM_CTLCOLORSTATIC: {
+        int id = GetDlgCtrlID((HWND)lp);
+        COLORREF c = (id >= 410 && id < 420) || (id >= 450 && id < 460) ? N_TXT : id == 420 ? sp_status_clr(statusClr) : id == 421 ? sp_status_clr(ffStatusClr) : N_SUB;
+        SetTextColor((HDC)wp, c); SetBkColor((HDC)wp, N_CARD); SetBkMode((HDC)wp, OPAQUE); return (LRESULT)brSpCard; }
+    case WM_DRAWITEM: { DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp; if (di->CtlID >= 600 && di->CtlID <= 603) sp_draw_nav(di); else sp_draw_btn(di); return TRUE; }
+    case WM_NOTIFY: {
+        NMHDR *nh = (NMHDR *)lp;
+        if (nh->code == NM_DBLCLK && (nh->hwndFrom == hNetLv[0] || nh->hwndFrom == hNetLv[1])) { netmgr_do(nh->hwndFrom == hNetLv[1], 2); return 0; }
+        if (nh->code == HDN_BEGINTRACKW || nh->code == HDN_DIVIDERDBLCLICKW) { NMHEADER *nmh = (NMHEADER *)lp; if (nh->hwndFrom == ListView_GetHeader(hLv) && nmh->iItem == 4) return TRUE; return FALSE; }
+        if (nh->code == NM_CUSTOMDRAW && (nh->hwndFrom == hLv || nh->hwndFrom == hNetLv[0] || nh->hwndFrom == hNetLv[1])) { LRESULT res = CDRF_DODEFAULT; sp_lv_custom((NMLVCUSTOMDRAW *)lp, nh->hwndFrom, &res); return res; }
+        if (nh->hwndFrom == hLv) {
+            if (nh->code == LVN_ITEMCHANGED) mgr_buttons();
+            else if (nh->code == NM_DBLCLK) {
+                int pl, idx; if (mgr_get(&pl, &idx)) { if (!pl) { play_channel(idx); mgrDone = 1; } else act_edit(), mgr_fill(), mgr_buttons(); }
+            }
+        }
+        return 0; }
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case M_ADDC: act_add_channel(); mgr_fill(); mgr_buttons(); break;
+        case M_ADDP: act_add_playlist(); mgr_fill(); mgr_buttons(); break;
+        case M_IMP: act_import(); mgr_fill(); mgr_buttons(); break;
+        case M_EDIT: act_edit(); mgr_fill(); mgr_buttons(); break;
+        case M_REPL: act_replace(); mgr_fill(); mgr_buttons(); break;
+        case M_REF: act_refresh(); mgr_fill(); mgr_buttons(); break;
+        case M_DEL: act_delete(); mgr_fill(); mgr_buttons(); break;
+        case M_EXP: act_export(); break;
+        case M_IMPZ: act_import_zip(); mgr_fill(); mgr_buttons(); break;
+        case M_DIR: ShellExecuteW(NULL, L"open", iptvDir, NULL, NULL, SW_SHOWNORMAL); break;
+        case 600: case 601: case 602: case 603: mgr_show_tab(LOWORD(wp) - 600); break;
+        case 700: case 701: case 702: case 703: case 704: netmgr_do(0, LOWORD(wp) - 700); break;
+        case 710: case 711: case 712: case 713: case 714: netmgr_do(1, LOWORD(wp) - 710); break;
+        case 430: case 431: case 432: case 433: case 434: SetProc(h, m, wp, lp); if (setDone) mgrDone = 1; break;
+        case IDCANCEL: if (!updRunning && !ffUpdRunning) mgrDone = 1; break;
+        }
+        return 0;
+    case WM_SET_ONLINE: case WM_SET_UPD: case WM_SET_FFONLINE: case WM_SET_FFUPD: {
+        LRESULT r = SetProc(h, m, wp, lp); if ((m == WM_SET_FFONLINE || m == WM_SET_FFUPD) && !ffUpdRunning) top_refresh(); return r; }
+    case WM_MGR_STATE: if (wp < 1024) { rowState[wp] = (int)lp; ListView_RedrawItems(hLv, (int)wp, (int)wp); } return 0;
+    case WM_CLOSE: if (!updRunning && !ffUpdRunning) mgrDone = 1; return 0;
+    }
+    return DefWindowProc(h, m, wp, lp);
+}
+
+/* place un groupe de boutons : intitule + boutons empiles (cnt[g] boutons par groupe) */
+static void sp_group_layout(int tab, HWND *btn, const int *cnt, const wchar_t **names, int ng) {
+    int y = SP_LT, k = 0; spCapN[tab] = ng;
+    for (int g = 0; g < ng; g++) {
+        spCap[tab][g].y = y; spCap[tab][g].t = names[g]; y += S(24);
+        for (int i = 0; i < cnt[g]; i++) { MoveWindow(btn[k++], SP_BX, y, SP_BW, S(34), TRUE); y += S(40); }
+        y += S(10);
+    }
+}
+static void sp_lv_style(HWND lv) {
+    SendMessage(lv, WM_SETFONT, (WPARAM)fUI, 1);
+    ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    ListView_SetBkColor(lv, N_CARD); ListView_SetTextBkColor(lv, N_CARD); ListView_SetTextColor(lv, N_TXT);
+    HIMAGELIST il = ImageList_Create(1, S(30), ILC_COLOR, 1, 1); ListView_SetImageList(lv, il, LVSIL_SMALL);       /* lignes plus hautes */
+    HMODULE ux = LoadLibraryW(L"uxtheme.dll");
+    if (ux) { HRESULT (WINAPI *st)(HWND, LPCWSTR, LPCWSTR) = (void *)GetProcAddress(ux, "SetWindowTheme"); if (st) st(lv, L"Explorer", NULL); }
+}
+static void sys_create(HWND par) {                                         /* page Systeme (anciennes "Parametres") */
+    int CL = SP_SBW + SP_MARG, CW = SP_W - CL - SP_MARG, y1 = SP_BAN + S(18), y2 = y1 + S(84) + S(14), y3 = y2 + S(206) + S(14);
+    int lw = S(200), vx = S(230), n = 0; HWND *T = tabCtl[3];
     const wchar_t *lab[5] = { L"Lecteur A/V", L"libmpv installée", L"FFmpeg intégré", L"Fichier DLL", L"Dernière version en ligne" };
     wchar_t val[5][300];
     wcscpy(val[0], LAV_VERSION); get_prop("mpv-version", val[1], 300); get_prop("ffmpeg-version", val[2], 300);
@@ -3120,47 +3201,109 @@ static void settings_window(void) {
       } else wcscpy(val[3], nm); val[3][299] = 0; }
     wcscpy(val[4], L"Recherche en ligne…");
     for (int i = 0; i < 5; i++) {
-        int y = S(22) + i * S(36); HWND c;
-        c = CreateWindowExW(0, L"STATIC", lab[i], WS_CHILD | WS_VISIBLE | SS_NOPREFIX, S(20), y, S(190), S(22), hSet, (HMENU)(INT_PTR)(400 + i), hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
-        hsVal[i] = CreateWindowExW(0, L"STATIC", val[i], WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_ENDELLIPSIS, S(214), y, i == 4 ? S(360) : S(406), S(22), hSet, (HMENU)(INT_PTR)(410 + i), hInst, NULL);
-        SendMessage(hsVal[i], WM_SETFONT, (WPARAM)fUI, 1);
+        int y = i == 0 ? y1 + S(42) : y2 + S(44) + (i - 1) * S(32); HWND c;
+        c = CreateWindowExW(0, L"STATIC", lab[i], WS_CHILD | SS_NOPREFIX, CL + S(20), y, lw, S(22), par, (HMENU)(INT_PTR)(400 + i), hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1); T[n++] = c;
+        hsVal[i] = CreateWindowExW(0, L"STATIC", val[i], WS_CHILD | SS_NOPREFIX | SS_ENDELLIPSIS, CL + vx, y, i == 0 ? CW - vx - S(230) : CW - vx - S(76), S(22), par, (HMENU)(INT_PTR)(410 + i), hInst, NULL);
+        SendMessage(hsVal[i], WM_SETFONT, (WPARAM)fUI, 1); T[n++] = hsVal[i];
     }
-    hsUpd = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW | WS_DISABLED, S(588), S(22) + 4 * S(36) - S(4), S(32), S(30), hSet, (HMENU)430, hInst, NULL);
-    hsStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX, S(20), S(22) + 5 * S(36) + S(8), S(600), S(40), hSet, (HMENU)420, hInst, NULL);
-    SendMessage(hsStatus, WM_SETFONT, (WPARAM)fUI, 1);
-    hsRestart = CreateWindowExW(0, L"BUTTON", L"Redémarrer", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, S(20), ch - S(12) - S(34), S(140), S(34), hSet, (HMENU)431, hInst, NULL);
-    CreateWindowExW(0, L"BUTTON", L"Fermer", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, cw - S(12) - S(120), ch - S(12) - S(34), S(120), S(34), hSet, (HMENU)IDCANCEL, hInst, NULL);
-    CreateWindowExW(0, L"BUTTON", L"Mettre \u00e0 jour depuis un zip\u2026", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, cw - S(12) - S(120) - S(12) - S(270), ch - S(12) - S(34), S(270), S(34), hSet, (HMENU)433, hInst, NULL);
-    SetWindowPos(hsVal[0], NULL, 0, 0, S(210), S(22), SWP_NOMOVE | SWP_NOZORDER);
-    CreateWindowExW(0, L"BUTTON", L"Vérifier les mises à jour", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(430), S(22) - S(4), S(190), S(30), hSet, (HMENU)434, hInst, NULL);
-    statusClr = C_DIM;
+    hsUpd = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW | WS_DISABLED, CL + CW - S(20) - S(34), y2 + S(44) + 3 * S(32) - S(4), S(34), S(30), par, (HMENU)430, hInst, NULL); T[n++] = hsUpd;
+    hsStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_NOPREFIX, CL + S(20), y2 + S(44) + 4 * S(32) + S(4), CW - S(40), S(24), par, (HMENU)420, hInst, NULL); SendMessage(hsStatus, WM_SETFONT, (WPARAM)fUI, 1); T[n++] = hsStatus;
+    T[n++] = CreateWindowExW(0, L"BUTTON", L"Vérifier les mises à jour", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, CL + CW - S(20) - S(200), y1 + S(38), S(200), S(32), par, (HMENU)434, hInst, NULL);
+    hsRestart = CreateWindowExW(0, L"BUTTON", L"Redémarrer", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, CL + CW - S(170), y3 + S(176) + S(12), S(170), S(36), par, (HMENU)431, hInst, NULL);
+    T[n++] = CreateWindowExW(0, L"BUTTON", L"Mettre à jour depuis un zip…", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, CL, y3 + S(176) + S(12), S(300), S(36), par, (HMENU)433, hInst, NULL);
     {   /* bibliotheque de capture : FFmpeg */
-        const wchar_t *fl[3] = { L"Dossier codec", L"FFmpeg install\u00e9 (capture)", L"Derni\u00e8re version en ligne" };
-        HWND hd = CreateWindowExW(0, L"STATIC", L"BIBLIOTH\u00c8QUE DE CAPTURE", WS_CHILD | WS_VISIBLE | SS_NOPREFIX, S(20), S(262), S(400), S(20), hSet, NULL, hInst, NULL); SendMessage(hd, WM_SETFONT, (WPARAM)fSmall, 1);
+        const wchar_t *fl[3] = { L"Dossier codec", L"FFmpeg installé (capture)", L"Dernière version en ligne" };
         wchar_t cd[MAX_PATH]; codec_dir(cd);
         for (int i = 0; i < 3; i++) {
-            int y = S(290) + i * S(36); HWND c = CreateWindowExW(0, L"STATIC", fl[i], WS_CHILD | WS_VISIBLE | SS_NOPREFIX, S(20), y, S(190), S(22), hSet, (HMENU)(INT_PTR)(440 + i), hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1);
-            hsFf[i] = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX | SS_ENDELLIPSIS, S(214), y, i == 2 ? S(360) : S(406), S(22), hSet, (HMENU)(INT_PTR)(450 + i), hInst, NULL); SendMessage(hsFf[i], WM_SETFONT, (WPARAM)fUI, 1);
+            int y = y3 + S(44) + i * S(32); HWND c = CreateWindowExW(0, L"STATIC", fl[i], WS_CHILD | SS_NOPREFIX, CL + S(20), y, lw, S(22), par, (HMENU)(INT_PTR)(440 + i), hInst, NULL); SendMessage(c, WM_SETFONT, (WPARAM)fUI, 1); T[n++] = c;
+            hsFf[i] = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_NOPREFIX | SS_ENDELLIPSIS, CL + vx, y, CW - vx - S(76), S(22), par, (HMENU)(INT_PTR)(450 + i), hInst, NULL); SendMessage(hsFf[i], WM_SETFONT, (WPARAM)fUI, 1); T[n++] = hsFf[i];
         }
-        SetWindowTextW(hsFf[0], cd); SetWindowTextW(hsFf[1], L"Recherche\u2026"); SetWindowTextW(hsFf[2], L"Recherche en ligne\u2026");
-        hsFfUpd = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW | WS_DISABLED, S(588), S(290) + 2 * S(36) - S(4), S(32), S(30), hSet, (HMENU)432, hInst, NULL);
-        hsFfStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_NOPREFIX, S(20), S(290) + 3 * S(36) + S(6), S(600), S(40), hSet, (HMENU)421, hInst, NULL); SendMessage(hsFfStatus, WM_SETFONT, (WPARAM)fUI, 1);
-        ffStatusClr = C_DIM; ffOnlineState = 0; ffMsg[0] = 0; ffUpdOk = 0;
-        CloseHandle(CreateThread(NULL, 0, ff_fetch_thread, hSet, 0, NULL));
+        SetWindowTextW(hsFf[0], cd); SetWindowTextW(hsFf[1], L"Recherche…"); SetWindowTextW(hsFf[2], L"Recherche en ligne…");
+        hsFfUpd = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_OWNERDRAW | WS_DISABLED, CL + CW - S(20) - S(34), y3 + S(44) + 2 * S(32) - S(4), S(34), S(30), par, (HMENU)432, hInst, NULL); T[n++] = hsFfUpd;
+        hsFfStatus = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | SS_NOPREFIX, CL + S(20), y3 + S(44) + 3 * S(32) + S(4), CW - S(40), S(24), par, (HMENU)421, hInst, NULL); SendMessage(hsFfStatus, WM_SETFONT, (WPARAM)fUI, 1); T[n++] = hsFfStatus;
+        ffStatusClr = C_DIM; ffMsg[0] = 0; ffUpdOk = 0;
     }
-    CloseHandle(CreateThread(NULL, 0, fetch_thread, hSet, 0, NULL));
+    tabN[3] = n; statusClr = C_DIM;
+}
 
+static void settings_open(int page) {
+    static int reg = 0; iptv_init_dir(); net_load();
+    if (hMgr) return;
+    sp_fonts();
+    if (!reg) {
+        WNDCLASSW wc; memset(&wc, 0, sizeof wc);
+        wc.lpfnWndProc = MgrProc; wc.hInstance = hInst; wc.lpszClassName = L"LavMgr";
+        wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
+        RegisterClassW(&wc); reg = 1;
+    }
+    mgrDone = 0; setDone = 0; onlineState = 0; updMsg[0] = 0; updOk = 0;
+    hMgr = CreateWindowExW(WS_EX_DLGMODALFRAME, L"LavMgr", L"Paramètres", WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN, 0, 0, 300, 200, hMain, NULL, hInst, NULL);
+    hSet = hMgr;
+    int cw = SP_W, ch = SP_H;
+    RECT wr, cr; GetWindowRect(hMgr, &wr); GetClientRect(hMgr, &cr);
+    int ow = (wr.right - wr.left) - cr.right + cw, oh = (wr.bottom - wr.top) - cr.bottom + ch;
+    RECT mr; GetWindowRect(hMain, &mr);
+    SetWindowPos(hMgr, NULL, mr.left + ((mr.right - mr.left) - ow) / 2, mr.top + ((mr.bottom - mr.top) - oh) / 2, ow, oh, SWP_NOZORDER);
+    BOOL dark = TRUE; HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (dwm) { HRESULT (WINAPI *f)(HWND, DWORD, LPCVOID, DWORD) = (void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+               if (f) { f(hMgr, 20, &dark, sizeof dark); f(hMgr, 19, &dark, sizeof dark); } }
+
+    /* page IPTV : liste + boutons groupes */
+    hLv = CreateWindowExW(0, WC_LISTVIEWW, NULL, WS_CHILD | WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS, SP_LX, SP_LT, SP_LW, SP_LH, hMgr, (HMENU)200, hInst, NULL);
+    sp_lv_style(hLv);
+    const wchar_t *cols[5] = { L"Nom", L"Type", L"Chaînes", L"Adresse / source", L"État" };
+    int cwid[5] = { S(150), S(64), S(70), 0, S(50) };
+    { RECT lr; GetClientRect(hLv, &lr); cwid[3] = lr.right - GetSystemMetrics(SM_CXVSCROLL) - cwid[0] - cwid[1] - cwid[2] - cwid[4]; if (cwid[3] < S(100)) cwid[3] = S(100); }
+    for (int i = 0; i < 5; i++) {
+        LVCOLUMN c; memset(&c, 0, sizeof c); c.mask = LVCF_TEXT | LVCF_WIDTH | (i == 4 ? LVCF_FMT : 0); c.pszText = (LPWSTR)cols[i]; c.cx = cwid[i];
+        if (i == 4) c.fmt = LVCFMT_CENTER;
+        ListView_InsertColumn(hLv, i, &c);
+    }
+    const wchar_t *lab[10] = { L"Ajouter une chaîne…", L"Ajouter une playlist…", L"Importer un fichier…", L"Modifier…",
+                               L"Remplacer…", L"Actualiser", L"Supprimer", L"Exporter tout (zip)…", L"Importer (zip)…", L"Ouvrir le dossier" };
+    for (int i = 0; i < 10; i++) mgrBtn[i] = CreateWindowExW(0, L"BUTTON", lab[i], WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, SP_BX, 0, SP_BW, S(34), hMgr, (HMENU)(INT_PTR)(301 + i), hInst, NULL);
+    { static const int cnt[3] = { 3, 4, 3 }; static const wchar_t *nm[3] = { L"AJOUTER", L"MODIFIER", L"SAUVEGARDE" }; sp_group_layout(0, mgrBtn, cnt, nm, 3); }
+
+    for (int t = 0; t < 4; t++) tabN[t] = 0;
+    tabCtl[0][tabN[0]++] = hLv; for (int i = 0; i < 10; i++) tabCtl[0][tabN[0]++] = mgrBtn[i];
+    { HWND nc[2][16]; int nn[2] = { 0, 0 }; netmgr_create(hMgr, ch, SP_LT, nc, nn);
+      for (int g = 0; g < 2; g++) {
+          for (int i = 0; i < nn[g]; i++) tabCtl[1 + g][tabN[1 + g]++] = nc[g][i];
+          static const int cnt[3] = { 2, 2, 1 }; static const wchar_t *nm[3] = { L"AJOUTER", L"MODIFIER", L"VÉRIFIER" }; sp_group_layout(1 + g, nc[g] + 1, cnt, nm, 3); } }
+    sys_create(hMgr);
+    { const wchar_t *tl[4] = { L"IPTV et musique", L"Dossiers", L"Réseaux", L"Système" };
+      for (int t = 0; t < 4; t++) CreateWindowExW(0, L"BUTTON", tl[t], WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(10), S(110) + t * S(54), SP_SBW - S(20), S(46), hMgr, (HMENU)(INT_PTR)(600 + t), hInst, NULL);
+      CreateWindowExW(0, L"BUTTON", L"Fermer", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, S(14), ch - S(66), SP_SBW - S(28), S(38), hMgr, (HMENU)IDCANCEL, hInst, NULL); }
+    mgr_fill(); mgr_buttons();
+    if (page < 0 || page > 3) page = 0;
+    mgr_show_tab(page);
+    CloseHandle(CreateThread(NULL, 0, ff_fetch_thread, hMgr, 0, NULL));
+    CloseHandle(CreateThread(NULL, 0, fetch_thread, hMgr, 0, NULL));
     int prevMenu = menuOpen; menuOpen = 1; EnableWindow(hMain, FALSE);
-    ShowWindow(hSet, SW_SHOW); SetForegroundWindow(hSet);
+    ShowWindow(hMgr, SW_SHOW); SetForegroundWindow(hMgr);
     MSG msg;
-    while (!setDone) {
+    while (!mgrDone && !setDone) {
         int r = GetMessage(&msg, NULL, 0, 0);
         if (r <= 0) { if (r == 0) PostQuitMessage((int)msg.wParam); break; }
-        if (!IsDialogMessage(hSet, &msg)) { TranslateMessage(&msg); DispatchMessage(&msg); }
+        if (!IsDialogMessage(hMgr, &msg)) { TranslateMessage(&msg); DispatchMessage(&msg); }
     }
-    EnableWindow(hMain, TRUE); DestroyWindow(hSet); hSet = NULL; menuOpen = prevMenu;
+    spLastPage = curTab;
+    { int own = 0; for (int i = 0; i < nChans; i++) if (chans[i].file == 0) own++;
+      if (own) save_own(-1); }
+    archive_auto();                               /* export zip horodate dans archive\ (toutes les categories) */
+    EnableWindow(hMain, TRUE); DestroyWindow(hMgr); hMgr = NULL; hSet = NULL; menuOpen = prevMenu;
     SetForegroundWindow(hMain);
+    top_refresh();
+    /* la selection langue / categorie doit rester valide apres les modifications */
+    load_channels();
+    { int ok = !selList[0] || NETMODE(); for (int f = 0; f < nFiles; f++) if (!_wcsicmp(fileNames[f], selList)) ok = 1; if (!ok) { selList[0] = 0; selLang[0] = 0; selCat[0] = 0; } }
+    build_cats();
+    { int ok = !selLang[0]; for (int k = 0; k < nLangs; k++) if (!wcscmp(langs[k], selLang)) ok = 1; if (!ok) { selLang[0] = 0; selCat[0] = 0; } }
+    build_cats();
+    { int ok = !selCat[0]; for (int k = 0; k < nCats; k++) if (!wcscmp(cats[k], selCat)) ok = 1; if (!ok) selCat[0] = 0; }
+    save_sel(); inval();
 }
+
 
 
 /* ================= installation des bibliotheques manquantes (dossier codec) ================= */
@@ -4559,10 +4702,8 @@ static LRESULT CALLBACK PanelProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         case H_TOG: toggle_tracks(); break;
         case H_AUD: pick_menu(1); break;
         case H_SUB: pick_menu(0); break;
-        case H_GEAR: settings_window(); break;
         case H_CAM: capture_open(); break;
         case H_IPTV: iptv_menu(); break;
-        case H_IPTVCFG: manage_window(); break;
         case H_LANG: if (NETMODE()) net_src_menu(); else lang_menu(); break;
         case H_CAT: if (NETMODE()) net_browse(); else cat_menu(); break;
         case H_CHAN: if (NETMODE()) net_media_menu(); else chan_menu(); break;
@@ -4660,6 +4801,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_LAV_ESC: if (fullscreen) toggle_fs(); return 0;
     case WM_LAV_TRACKS: toggle_tracks(); return 0;
     case WM_LAV_OPEN: open_dialog(); return 0;
+    case WM_SET_FFONLINE: top_refresh(); return 0;
     case WM_LAV_NEWVER: {
         wchar_t t[200]; _snwprintf(t, 199, L"Une nouvelle version du lecteur est disponible : %s  (actuelle : %s).\n\nL'installer maintenant ?\nVos listes et votre configuration sont conservées.", gNewVer, LAV_VERSION); t[199] = 0;
         if (MessageBoxW(h, t, L"Mise à jour", MB_YESNO | MB_ICONQUESTION) == IDYES) { if (app_install_online(h)) PostMessage(h, WM_CLOSE, 0, 0); }
@@ -4743,6 +4885,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cl, int sw) {
     wc.hIcon = NULL; wc.lpfnWndProc = PanelProc; wc.lpszClassName = L"LavPanel"; wc.hbrBackground = NULL; RegisterClassW(&wc);
     wc.lpfnWndProc = VideoProc; wc.lpszClassName = L"LavVideo"; RegisterClassW(&wc);
     wc.style = CS_DBLCLKS; wc.lpfnWndProc = VizProc; wc.lpszClassName = L"LavViz"; RegisterClassW(&wc); wc.style = 0;
+    wc.lpfnWndProc = TopProc; wc.lpszClassName = L"LavTop"; RegisterClassW(&wc);
 
     { INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_LISTVIEW_CLASSES | ICC_WIN95_CLASSES }; InitCommonControlsEx(&icc); }
     iptv_init_dir(); load_sel(); net_load(); netGrp = !wcscmp(selList, L"@DOSSIERS") ? 0 : 1;
@@ -4762,6 +4905,8 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, LPWSTR cl, int sw) {
     hVideo = CreateWindowExW(WS_EX_ACCEPTFILES, L"LavVideo", NULL, WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 10, 10, hMain, NULL, hi, NULL);
     hViz = CreateWindowExW(WS_EX_ACCEPTFILES, L"LavViz", NULL, WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 10, 10, hMain, NULL, hi, NULL);
     hPanel = CreateWindowExW(0, L"LavPanel", NULL, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10, hMain, NULL, hi, NULL);
+    hTop = CreateWindowExW(0, L"LavTop", NULL, WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 10, 10, hMain, NULL, hi, NULL);
+    CloseHandle(CreateThread(NULL, 0, ff_fetch_thread, hMain, 0, NULL));        /* etat de FFmpeg (a jour ?) pour la barre du haut */
 
     hPanelFs = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"LavPanel", NULL, WS_POPUP,
                                0, 0, 10, 10, hMain, NULL, hi, NULL);
